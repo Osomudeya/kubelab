@@ -13,6 +13,23 @@ spec:
   selector:
     app: backend
 ---
+# The same pods under a second name. The freeCodeCamp article uses this name:
+#   kubectl get endpoints -n kubelab backend-service -w
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend-service
+  namespace: kubelab
+  labels:
+    app: backend
+spec:
+  ports:
+    - port: 3000
+      targetPort: 3000
+      name: http
+  selector:
+    app: backend
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
