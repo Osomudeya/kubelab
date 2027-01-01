@@ -39,7 +39,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: backend
-          image: veeno/kubelab-backend:16
+          image: veeno/kubelab-backend:17
           ports:
             - containerPort: 3000
               name: http
