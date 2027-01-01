@@ -68,20 +68,19 @@ Run the [CPU Stress simulation](simulations/cpu-stress.md) in KubeLab.
 **Confirm in your cluster:**
 ```bash
 # kubectl top is misleading — use Prometheus instead
-# Throttle rate (requires Prometheus):
-rate(container_cpu_cfs_throttled_seconds_total{
-  namespace="<your-namespace>",
-  container="<your-container>"
-}[5m])
+# Share of CPU periods in which the container was paused (requires Prometheus):
+rate(container_cpu_cfs_throttled_periods_total{namespace="<your-namespace>", container="<your-container>"}[5m])
+  /
+rate(container_cpu_cfs_periods_total{namespace="<your-namespace>", container="<your-container>"}[5m])
 
-# If this returns > 0.25, your container is throttled more than 25% of the time
-# That directly maps to ~25% added latency on all requests
+# Above 0.25, the container is being paused in more than a quarter of periods.
+# The effect on latency depends on the app, so compare it with your P99.
 ```
 
 **Fix:**
 1. Raise `resources.limits.cpu` — or remove it entirely for latency-sensitive workloads
-2. Switch from Guaranteed QoS (requests = limits) to Burstable (requests < limits)
-3. Alert on throttle rate > 25%: `rate(container_cpu_cfs_throttled_seconds_total[5m]) > 0.25`
+2. Keep CPU requests set: they decide scheduling and each pod's fair share
+3. Alert when throttled periods / total periods stays above 25%
 
 ---
 
@@ -112,8 +111,8 @@ kubectl get endpoints -n <namespace> <service-name>
 
 # Check the exact probe status
 kubectl describe pod <pod-name> -n <namespace> | grep -A 10 "Conditions:"
-# Look for: Ready: False, ContainersReady: True
-# This combination = alive but not in endpoints
+# Look for: Ready: False and ContainersReady: False, while STATUS is Running
+# That means: alive, but not in endpoints
 
 # Application logs: see 503s for the readiness endpoint while the pod stays Running
 kubectl logs <pod-name> -n <namespace> -f

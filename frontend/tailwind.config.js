@@ -6,6 +6,8 @@ export default {
   ],
   theme: {
     extend: {
+      // Lessons are mostly small text, so make "small" readable: 13px, not 12px.
+      fontSize: { xs: ['0.8125rem', { lineHeight: '1.2rem' }] },
       colors: {
         // Status colors
         'status-running': '#10b981',

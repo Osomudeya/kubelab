@@ -34,7 +34,7 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: veeno/kubelab-frontend:latest
+          image: veeno/kubelab-frontend:3
           ports:
             - containerPort: 8080
               name: http
@@ -43,6 +43,11 @@ spec:
               value: "http://backend:3000"
             - name: NODE_ENV
               value: "production"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 5
           resources:
             limits:
               cpu: 100m

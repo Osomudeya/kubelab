@@ -60,28 +60,27 @@ docker images | grep kubelab
 
 ## Docker Compose Testing
 
-After building images, test them locally with Docker Compose:
+Try the UI locally with Docker Compose. It builds from your checkout:
 
 ```bash
 # Start all services
-docker-compose up -d
+docker compose up --build -d
 
 # Check status
-docker-compose ps
+docker compose ps
 
 # View logs
-docker-compose logs -f
+docker compose logs -f
 
 # Stop services
-docker-compose down
+docker compose down
 ```
 
 **Access Points:**
 - Frontend: http://localhost:8080
 - Backend: http://localhost:3000
-- PostgreSQL: localhost:5433
 
-**Note**: When running in Docker Compose, the backend will return mock data since Kubernetes API is not available. This is expected behavior. Deploy to Kubernetes to see real cluster data.
+**Note**: Docker Compose runs against a simulated cluster. It never contacts a real one, and your kubeconfig isn't used. Deploy to Kubernetes for the real thing.
 
 ## Troubleshooting
 
@@ -99,12 +98,6 @@ docker-compose down
 
 **Docker not running?**
 - Start Docker Desktop and wait for it to fully start.
-
-**UI shows "Kubernetes API not available" in Docker Compose?**
-- This is normal! The backend gracefully handles missing Kubernetes API by returning mock data. Deploy to Kubernetes to see real cluster data.
-
-**Port 5432 already in use?**
-- Docker Compose uses port 5433 for PostgreSQL to avoid conflicts. If you need to change it, edit `docker-compose.yml`.
 
 ## Current Status
 

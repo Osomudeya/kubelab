@@ -1,15 +1,15 @@
 # KubeLab Setup
 
-Two paths. Pick one. **Multipass and kubectl work on macOS, Linux, and Windows** — use the [Multipass](https://multipass.run) and [kubectl](https://kubernetes.io/docs/tasks/tools/) install guides for your OS.
+**Want real pods? Use the one-command cluster in the [README](../README.md#quick-start).** This page has the other ways. **Multipass and kubectl work on macOS, Linux, and Windows** — use the [Multipass](https://multipass.run) and [kubectl](https://kubernetes.io/docs/tasks/tools/) install guides for your OS.
 
 ---
 
-## Option A — Docker Compose (5 min, UI preview only)
+## Option A — Docker Compose (5 min, a preview with no real pods)
 
-Runs the UI and backend locally. The backend returns **mock data** — no real cluster, so failure simulations won't trigger actual Kubernetes events. Use this to explore the interface; for real simulations, use Option B or the [full setup guide](k8s-cluster-setup.md).
+Runs the UI and backend locally against a **simulated cluster**. Pods get replaced, nodes drain and the database keeps its data, all in memory. Nothing contacts a real cluster and your kubeconfig isn't used, so `kubectl` commands won't show anything. Use this to try the lessons; for real simulations, use Option B or the [full setup guide](k8s-cluster-setup.md).
 
 ```bash
-docker-compose up -d
+docker compose up --build -d
 ```
 
 | Service | URL |
@@ -17,7 +17,7 @@ docker-compose up -d
 | Frontend | http://localhost:8080 |
 | Backend | http://localhost:3000 |
 
-**Next:** Open http://localhost:8080. You'll see the UI in mock mode (amber banner). To run real simulations, follow [Option B](#option-b--real-3-node-cluster-30-min-full-experience) below or the [full setup guide](k8s-cluster-setup.md).
+**Next:** Open http://localhost:8080. The page says that this cluster is not real. To run the lessons on real pods, use the [one-command cluster](../README.md#quick-start), or follow [Option B](#option-b--real-3-node-cluster-30-min-full-experience) below or the [full setup guide](k8s-cluster-setup.md).
 
 Full image build docs: [docker-setup.md](docker-setup.md)
 
@@ -66,8 +66,11 @@ Run `microk8s add-node` again before joining worker 2.
 ```bash
 multipass exec microk8s-vm -- microk8s config > ~/.kube/config-microk8s
 
-# If you have other clusters (EKS, GKE), merge instead of overwrite:
-KUBECONFIG=~/.kube/config:~/.kube/config-microk8s kubectl config view --flatten > ~/.kube/config
+# Merge with your other clusters. Write to a new file first: redirecting straight
+# into ~/.kube/config would empty it before kubectl reads it.
+cp ~/.kube/config ~/.kube/config.backup 2>/dev/null
+KUBECONFIG=~/.kube/config:~/.kube/config-microk8s kubectl config view --flatten > ~/.kube/config-merged
+mv ~/.kube/config-merged ~/.kube/config
 kubectl config use-context microk8s
 ```
 
@@ -86,12 +89,9 @@ The manifests already reference `veeno/kubelab-backend` and `veeno/kubelab-front
 
 ### 6. Secrets
 
-`k8s/secrets.yaml` is already in the repo with working development credentials — no action needed. `deploy-all.sh` applies it automatically.
+You don't need to do anything. The deploy script makes a random database password, and sets the Grafana login to `admin` / `kubelab-grafana-2026`.
 
-- **Postgres**: `kubelab-secure-password-123`
-- **Grafana**: `admin` / `kubelab-grafana-2026`
-
-> To use your own passwords: `echo -n "yourpassword" | base64` then edit `k8s/secrets.yaml`. It's gitignored — safe to edit locally.
+> To choose your own passwords: `cp k8s/secrets.yaml.example k8s/secrets.yaml`, then replace every `<...>` with a base64 value (`echo -n "yourpassword" | base64`) before you deploy. The file is gitignored, so it won't be committed.
 
 ### 7. Deploy
 
@@ -150,7 +150,9 @@ Configure kubectl on your host:
 
 ```bash
 multipass exec kubelab-solo -- microk8s config > ~/.kube/config-microk8s
-KUBECONFIG=~/.kube/config:~/.kube/config-microk8s kubectl config view --flatten > ~/.kube/config
+cp ~/.kube/config ~/.kube/config.backup 2>/dev/null
+KUBECONFIG=~/.kube/config:~/.kube/config-microk8s kubectl config view --flatten > ~/.kube/config-merged
+mv ~/.kube/config-merged ~/.kube/config
 kubectl config use-context microk8s
 ```
 

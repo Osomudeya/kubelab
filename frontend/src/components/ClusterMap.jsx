@@ -12,6 +12,7 @@
 import { useState } from 'react';
 import { Server, Crown, AlertTriangle, Eye, EyeOff, Info } from 'lucide-react';
 import Tooltip from './Tooltip';
+import { isReady, splitPodName } from '../lib/cluster';
 
 const OBSERVABILITY_NAMES = ['prometheus', 'grafana', 'kube-state-metrics', 'node-exporter', 'alertmanager'];
 const isObservability = (name) => OBSERVABILITY_NAMES.some(s => name?.includes(s));
@@ -27,7 +28,8 @@ const SIM_DEFAULT_STYLE = 'bg-orange-100 border-orange-400 text-orange-800 ring-
 const POD_STATUS_STYLES = {
   running:          'bg-green-100 border-green-300 text-green-800',
   pending:          'bg-yellow-100 border-yellow-300 text-yellow-800 animate-pulse',
-  terminating:      'bg-red-100 border-red-300 text-red-700 opacity-60 line-through',
+  containercreating: 'bg-yellow-100 border-yellow-300 text-yellow-800 animate-pulse',
+  terminating:      'bg-red-100 border-red-300 text-red-700 opacity-70 line-through',
   failed:           'bg-red-100 border-red-400 text-red-800 ring-1 ring-red-300',
   oomkilled:        'bg-red-100 border-red-400 text-red-800 ring-1 ring-red-300',
   crashloopbackoff: 'bg-red-100 border-red-400 text-red-800 ring-1 ring-red-300',
@@ -40,14 +42,6 @@ function podChipStyle(pod) {
   const status = (pod.actualStatus || pod.status)?.toLowerCase();
   if (isSimulation) return SIM_STATUS_STYLES[status] || SIM_DEFAULT_STYLE;
   return POD_STATUS_STYLES[status] || POD_DEFAULT_STYLE;
-}
-
-// Shorten pod name to readable form: keep app prefix, trim hash suffix
-function shortPodName(name = '') {
-  const parts = name.split('-');
-  // Drop the last two segments (replicaset hash + pod hash)
-  if (parts.length > 3) return parts.slice(0, -2).join('-');
-  return name;
 }
 
 const STATUS_DOT = {
@@ -66,61 +60,45 @@ function statusDot(status) {
 // ─── Single pod chip ──────────────────────────────────────────────────────────
 const PodChip = ({ pod, isHighlighted }) => {
   const isSimulation = pod.name?.includes('cpu-stress') || pod.name?.includes('mem-stress');
-  const statusForDisplay = (pod.actualStatus || pod.status)?.toLowerCase();
-  const isOOM = statusForDisplay === 'oomkilled';
-  const restartCount = pod.restartCount ?? 0;
+  const state = (pod.actualStatus || pod.status || '').toLowerCase();
+  const notReady = state === 'running' && !isReady(pod);
+  const restarts = pod.restartCount ?? 0;
+  const wasOOM = pod.lastTerminationReason === 'OOMKilled';
+  const { app, id } = splitPodName(pod.name);
 
   return (
     <div
-      title={`${pod.name}\nStatus: ${pod.status}${pod.actualStatus && pod.actualStatus !== pod.status ? ` (${pod.actualStatus})` : ''}\nNode: ${pod.nodeName || 'unscheduled'}${restartCount > 0 ? `\nRestarts: ${restartCount}` : ''}`}
-      className={`
-        flex items-center gap-1.5 px-2 py-1 rounded border text-xs font-mono
-        transition-all duration-300
-        ${podChipStyle(pod)}
-        ${isHighlighted ? 'ring-2 ring-blue-500 ring-offset-1 scale-105' : ''}
-      `}
+      title={[pod.name, `Status: ${state}${notReady ? ' (not ready: gets no traffic)' : ''}`, `Node: ${pod.nodeName || 'unscheduled'}`, `Restarts: ${restarts}${wasOOM ? ' (last: OOMKilled)' : ''}`].join('\n')}
+      className={`flex flex-wrap items-center gap-x-1.5 gap-y-0.5 max-w-full px-2 py-1 rounded border text-xs font-mono transition-all duration-300
+        ${notReady ? 'bg-amber-50 border-amber-400 border-dashed text-amber-900' : podChipStyle(pod)}
+        ${isHighlighted ? 'ring-2 ring-blue-500 ring-offset-1' : ''}`}
     >
-      <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${statusDot(statusForDisplay || pod.status)}`} />
-      <span className="truncate max-w-[120px]">
-        {shortPodName(pod.name)}
-      </span>
-      {restartCount > 0 && (
-        <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-200 text-gray-600 font-semibold tabular-nums flex-shrink-0" title={`${restartCount} restart(s)`}>
-          ↺{restartCount}
+      <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${notReady ? 'bg-amber-500' : statusDot(state)}`} />
+      <span>{app}{id && <span className="font-bold"> {id}</span>}</span>
+      {notReady && <span className="font-sans font-semibold whitespace-nowrap">not ready</span>}
+      {restarts > 0 && (
+        <span className="px-1.5 rounded-full bg-white/70 text-gray-800 font-sans font-semibold tabular-nums whitespace-nowrap">
+          {wasOOM ? 'OOMKilled' : 'restarted'} ×{restarts}
         </span>
       )}
-      {isSimulation && (
-        <span className="text-[9px] font-bold uppercase tracking-wider opacity-70 flex-shrink-0">
-          sim
-        </span>
-      )}
-      {isOOM && (
-        <span className="text-[9px] font-bold text-red-600 flex-shrink-0">OOM</span>
-      )}
+      {isSimulation && <span className="font-sans font-semibold">sim</span>}
     </div>
   );
 };
 
-// Determine which pods to highlight based on active simulation
-function getHighlightedPodNames(pods, activeSim) {
-  if (!activeSim) return new Set();
-  if (activeSim === 'kill-pod')
-    return new Set(pods.filter(p => p.name?.includes('backend')).map(p => p.name));
-  if (activeSim === 'cpu-stress')
-    return new Set(pods.filter(p => p.name?.includes('cpu-stress')).map(p => p.name));
-  if (activeSim === 'memory-stress')
-    return new Set(pods.filter(p => p.name?.includes('mem-stress')).map(p => p.name));
-  if (activeSim === 'db-failure')
-    return new Set(pods.filter(p => p.name?.includes('postgres')).map(p => p.name));
-  return new Set();
+// Which pods does the running simulation act on?
+function getHighlightedPodNames(pods, activeSim, targetPod) {
+  if (targetPod) return new Set([targetPod]);
+  const prefix = { 'kill-all-pods': 'backend', 'db-failure': 'postgres' }[activeSim];
+  return new Set(prefix ? pods.filter((p) => p.name?.startsWith(prefix)).map((p) => p.name) : []);
 }
 
 // ─── Node zone card ───────────────────────────────────────────────────────────
-const NodeZone = ({ node, pods, activeSim, showObservability }) => {
+const NodeZone = ({ node, pods, activeSim, targetPod, showObservability }) => {
   const isControlPlane = node.role === 'control-plane';
   const isCordoned = node.unschedulable;
   const ip = node.addresses?.find(a => a.type === 'InternalIP')?.address;
-  const highlighted = getHighlightedPodNames(pods, activeSim);
+  const highlighted = getHighlightedPodNames(pods, activeSim, targetPod);
 
   const appPods    = pods.filter(p => !isObservability(p.name));
   const systemPods = pods.filter(p => isObservability(p.name));
@@ -128,25 +106,25 @@ const NodeZone = ({ node, pods, activeSim, showObservability }) => {
   return (
     <div
       className={`
-        rounded-xl border-2 p-4 flex flex-col gap-3 transition-all duration-500
+        rounded-xl border-2 p-3 flex flex-col gap-3 min-w-0 transition-all duration-500
         ${isControlPlane ? 'border-purple-300 bg-purple-50/40' : isCordoned ? 'border-orange-400 bg-orange-50/40' : 'border-gray-200 bg-gray-50/60'}
       `}
     >
       {/* Node header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           {isControlPlane
             ? <Crown className="w-4 h-4 text-purple-500" />
-            : <Server className="w-4 h-4 text-gray-400" />
+            : <Server className="w-4 h-4 text-gray-500" />
           }
           <div>
             <span className={`font-semibold text-sm ${isControlPlane ? 'text-purple-800' : 'text-gray-800'}`}>
               {node.name}
             </span>
-            {ip && <span className="ml-2 text-xs text-gray-400 font-mono">{ip}</span>}
+            {ip && <span className="ml-2 text-xs text-gray-500 font-mono">{ip}</span>}
           </div>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {isCordoned && (
             <span className="flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded bg-orange-200 text-orange-800 border border-orange-300">
               <AlertTriangle className="w-3 h-3" />
@@ -158,16 +136,13 @@ const NodeZone = ({ node, pods, activeSim, showObservability }) => {
           `}>
             {node.role}
           </span>
-          <span className="text-xs text-gray-400">
-            {node.allocatable?.cpu} CPU
-          </span>
         </div>
       </div>
 
       {/* App pods */}
       {appPods.length > 0 && (
         <div>
-          <p className="text-xs text-gray-400 mb-1.5 font-medium uppercase tracking-wide">
+          <p className="text-xs text-gray-500 mb-1.5 font-medium uppercase tracking-wide">
             App Pods · {appPods.length}
           </p>
           <div className="flex flex-wrap gap-1.5">
@@ -181,7 +156,7 @@ const NodeZone = ({ node, pods, activeSim, showObservability }) => {
       {/* Observability pods — hidden by default, revealed by toggle */}
       {showObservability && systemPods.length > 0 && (
         <div>
-          <p className="text-xs text-gray-300 mb-1.5 font-medium uppercase tracking-wide">
+          <p className="text-xs text-gray-500 mb-1.5 font-medium uppercase tracking-wide">
             Observability · {systemPods.length}
           </p>
           <div className="flex flex-wrap gap-1">
@@ -189,9 +164,9 @@ const NodeZone = ({ node, pods, activeSim, showObservability }) => {
               <span
                 key={pod.name}
                 title={pod.name}
-                className="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 border border-gray-200 text-gray-500 font-mono"
+                className="text-xs px-1.5 py-0.5 rounded bg-gray-100 border border-gray-200 text-gray-500 font-mono"
               >
-                {shortPodName(pod.name)}
+                {splitPodName(pod.name).app}
               </span>
             ))}
           </div>
@@ -199,7 +174,7 @@ const NodeZone = ({ node, pods, activeSim, showObservability }) => {
       )}
 
       {appPods.length === 0 && systemPods.length === 0 && (
-        <div className="text-xs text-gray-400 italic py-2 text-center border border-dashed border-gray-300 rounded-lg">
+        <div className="text-xs text-gray-500 italic py-2 text-center border border-dashed border-gray-300 rounded-lg">
           {isCordoned ? 'All pods evicted — node cordoned' : 'No pods scheduled here'}
         </div>
       )}
@@ -227,7 +202,7 @@ function groupPodsByNode(pods) {
 }
 
 // ─── Main ClusterMap ──────────────────────────────────────────────────────────
-const ClusterMap = ({ nodes, pods, isLoading, activeSim }) => {
+const ClusterMap = ({ nodes, pods, isLoading, activeSim, targetPod, compact = false }) => {
   const [showObservability, setShowObservability] = useState(false);
   if (isLoading) {
     return (
@@ -249,12 +224,12 @@ const ClusterMap = ({ nodes, pods, isLoading, activeSim }) => {
   const unscheduled = podsByNode['__unscheduled__'] || [];
 
   return (
-    <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
-      <div className="flex items-center justify-between mb-4">
+    <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4 sm:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <div className="flex items-center gap-2">
           <div>
             <h2 className="text-lg font-semibold text-gray-900">Cluster Map</h2>
-            <p className="text-xs text-gray-400 mt-0.5">Pods grouped by node — watch them move during simulations</p>
+            {!compact && <p className="text-xs text-gray-500 mt-0.5">Each pod&apos;s ID is in bold. A new ID means a new pod</p>}
           </div>
           <Tooltip
             content="Pods are distributed across nodes for high availability. If a node goes down, pods on other nodes keep serving traffic."
@@ -270,19 +245,20 @@ const ClusterMap = ({ nodes, pods, isLoading, activeSim }) => {
             className="flex items-center gap-1.5 text-xs text-gray-500 hover:text-gray-700 transition-colors border border-gray-200 px-2 py-1 rounded-lg"
           >
             {showObservability ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-            {showObservability ? 'Hide' : 'Show'} observability
+            {showObservability ? 'Show only your shop' : 'Show monitoring too'}
           </button>
-          <span className="text-xs text-gray-400">{nodes.length} nodes · {pods?.length || 0} pods</span>
+          <span className="text-xs text-gray-500">{nodes.length} nodes · {pods?.length || 0} pods</span>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         {sortedNodes.map(node => (
           <NodeZone
             key={node.name}
             node={node}
             pods={podsByNode[node.name] || []}
             activeSim={activeSim}
+            targetPod={targetPod}
             showObservability={showObservability}
           />
         ))}

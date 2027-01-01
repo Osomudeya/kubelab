@@ -221,16 +221,9 @@ All three nodes must show `Ready` before you deploy.
 
 ## Part 6 — Secrets
 
-`k8s/secrets.yaml` is already in the repo with working development credentials:
+You don't need to do anything. The deploy script makes a random database password, and sets the Grafana login to `admin` / `kubelab-grafana-2026`.
 
-- **Postgres password**: `kubelab-secure-password-123`
-- **Grafana login**: `admin` / `kubelab-grafana-2026`
-
-You don't need to do anything. `deploy-all.sh` applies this file automatically.
-
-> To use your own passwords: edit `k8s/secrets.yaml` with base64-encoded values (`echo -n "yourpassword" | base64`). The file is gitignored — it won't be committed.
-
-
+> To choose your own passwords: `cp k8s/secrets.yaml.example k8s/secrets.yaml`, then replace every `<...>` with a base64 value (`echo -n "yourpassword" | base64`) before you deploy. The file is gitignored, so it won't be committed.
 
 ---
 

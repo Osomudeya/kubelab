@@ -1,142 +1,145 @@
 # KubeLab
 
-Break Kubernetes on purpose. Watch it self-heal.
+[![GitHub stars](https://img.shields.io/github/stars/Osomudeya/kubelab?style=flat-square)](https://github.com/Osomudeya/kubelab/stargazers) [![GitHub forks](https://img.shields.io/github/forks/Osomudeya/kubelab?style=flat-square)](https://github.com/Osomudeya/kubelab/network)
 
-**New to Kubernetes?** Follow the guided path below — sequential simulations with explanations and quizzes. Takes about 90 minutes.
+Learn Kubernetes by running a small coffee shop on it.
 
-**Running Kubernetes in production?** Jump to [Debugging Production Issues](#debugging-production-issues) or use Explore mode in the UI (toggle in the header).
+You buy a coffee. Then you shut down the pod that served you, and you see what happens to your customers, your orders and your shop. Every pod is real, in a real Kubernetes cluster on your own computer.
 
-**New here?** Follow **Your path** below, step by step: 1) [Setup cluster](setup/k8s-cluster-setup.md) → 2) Deploy (`./scripts/deploy-all.sh`) → 3) Open [UI + Grafana](setup/k8s-cluster-setup.md#part-9--open-the-kubelab-ui-grafana-and-prometheus-side-by-side) side by side → 4) Run simulations in the UI in order → 5) After each sim, open the linked doc below to go deeper → 6) [Interview prep](docs/interview-prep.md).
+![Lesson 1: both pods are gone, and customers get an error until Kubernetes starts new ones](docs/images/lesson.png)
 
-## What You Need
-
-- **macOS, Linux, or Windows** with **8GB free RAM minimum, 12GB recommended** (3 VMs × 4GB each for full cluster)
-- [Multipass](https://multipass.run) — install for [macOS](https://multipass.run/docs/installing-on-macos) · [Linux](https://multipass.run/docs/installing-on-linux) · [Windows](https://multipass.run/docs/installing-on-windows)
-- `kubectl` — [install](https://kubernetes.io/docs/tasks/tools/) (e.g. macOS: `brew install kubectl`; Linux: `snap install kubectl --classic` or package manager; Windows: `winget install Kubernetes.kubectl` or Chocolatey)
-- Docker only if building your own images (prebuilt `veeno/kubelab-*` images are public; no Docker Hub account needed)
-- ~30 minutes
-
-**Can't run 3 VMs right now?** → [5-minute Docker Compose preview](setup/docker-compose-preview.md). See the full UI with mock data. Simulations return fake responses — no real cluster, no real self-healing — but you can explore every screen and read all the content. Set up a real cluster when you're ready for the actual experience.
+You don't need to know Kubernetes. The seven lessons start from zero, and everything here is free.
 
 ## Quick Start
 
-**First time?** Follow the [MicroK8s setup guide](setup/k8s-cluster-setup.md). Run each command in order — you’ll create VMs, install MicroK8s on the control plane, join workers, get kubeconfig, then deploy. The guide is the path; scripts are optional shortcuts for repeat runs.
+**1. Install three tools**
 
-**After the guide** (or if you already have a cluster):
+- [Docker](https://docs.docker.com/get-started/get-docker/), started, with at least 4 GB of memory
+- [kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation), which makes a Kubernetes cluster inside Docker
+- [kubectl](https://kubernetes.io/docs/tasks/tools/), the command line for Kubernetes
+
+You also need about 8 GB of free disk space. On Windows, do everything inside WSL 2.
+
+**2. Start your cluster**
 
 ```bash
-git clone https://github.com/Osomudeya/kubelab.git && cd kubelab
-./scripts/deploy-all.sh
+git clone https://github.com/Osomudeya/kubelab.git
+cd kubelab
+./scripts/local-cluster.sh up
 ```
 
-**Verify all 11 pods are Running before you open the UI:**
+This takes a few minutes the first time. It is done when it prints `KubeLab is connected to your real cluster` and three nodes that are `Ready`.
+
+**3. Open your shop: http://localhost:30080**
+
+Look for **Connected to a real cluster** at the bottom of the page. Then press **Start lesson 1**.
+
+**4. Watch the same pods in your terminal**
+
+Keep this open next to the app. When you kill a pod in a lesson, you see it stop here too.
 
 ```bash
-kubectl get pods -n kubelab
+export KUBECONFIG="$PWD/kubelab.kubeconfig"
+kubectl get pods -n kubelab -w
 ```
 
-Expected: 11 pods, all STATUS: Running. If any show Pending after 3 minutes, see [Troubleshooting](#troubleshooting).
+KubeLab uses its own `kubelab.kubeconfig` file, so your other clusters are not touched.
 
-**View the UI** — use port-forward, then open in browser (run each in its own terminal, or in background with `&`):
+**When you are finished,** this deletes the cluster and the orders in it:
 
-| Service | Command | URL |
-|---------|---------|-----|
-| **Frontend** | `kubectl port-forward -n kubelab svc/frontend 8080:80` | http://localhost:8080 |
-| **Grafana** | `kubectl port-forward -n kubelab svc/grafana 3000:3000` | http://localhost:3000 (login: `admin` / `kubelab-grafana-2026`) |
-| **Prometheus** | `kubectl port-forward -n kubelab svc/prometheus 9090:9090` | http://localhost:9090 |
-
-**Monitor while you simulate:** Open the KubeLab UI (frontend) and Grafana in separate tabs or windows side by side. Trigger failures in the UI and watch Grafana at the same time — pod restarts, memory usage, HTTP errors, and simulation events update live. Prometheus (localhost:9090) is optional for ad-hoc queries. Grafana login: `admin` / `kubelab-grafana-2026`. Dashboard and Prometheus data source are auto-provisioned.
-
-*Alternative (NodePort):* Frontend/Grafana at `http://<node-ip>:30080` and `http://<node-ip>:30300`. Prometheus is ClusterIP only — use port-forward.
-
-Check: `kubectl get pods -n kubelab` → **11 Running**:
-
-![KubeLab UI](docs/images/dashboard.png)
-
-| Component | Pods |
-|-----------|------|
-| frontend | 1 |
-| backend | 2 |
-| postgres | 1 |
-| prometheus | 1 |
-| grafana | 1 |
-| kube-state-metrics | 1 |
-| node-exporter | 1 per node (2–3) |
+```bash
+./scripts/local-cluster.sh down
+```
 
 ## Simulations
 
-Run in this order in the UI — each builds on the previous. **After you run one, open the linked doc** to go deeper (commands, what to watch, production insight).
+Each lesson continues the story of the one before. You guess what will happen, do it yourself, see it live, and then read why. After a lesson, its guide has the `kubectl` commands and more detail.
 
-1. [Kill Pod](docs/simulations/pod-kill.md) — Self-healing, ReplicaSets
-2. [Drain Node](docs/simulations/node-drain.md) — Zero-downtime maintenance
-3. [CPU Stress](docs/simulations/cpu-stress.md) — Silent throttling
-4. [OOMKill](docs/simulations/oomkill.md) — Memory limits, exit code 137
-5. [DB Failure](docs/simulations/database.md) — StatefulSet persistence
-6. [Cascading Failure](docs/simulations/cascading.md) — When replicas aren't enough
-7. [Readiness Probe](docs/simulations/readiness.md) — Running but receiving zero traffic
+| | Lesson | What you learn | Guide |
+|---|---|---|---|
+| 1 | Kill a pod | Kubernetes replaces a pod that stops | [Pod kill](docs/simulations/pod-kill.md) |
+| 2 | Empty a computer | How to repair a node while the shop stays open | [Node drain](docs/simulations/node-drain.md) |
+| 3 | Overload a pod | A CPU limit makes a pod slow, but doesn't stop it | [CPU stress](docs/simulations/cpu-stress.md) |
+| 4 | Run out of memory | A memory limit stops the container, and it starts again | [OOMKill](docs/simulations/oomkill.md) |
+| 5 | Turn off the database | Saved orders stay on a disk, not in the pod | [Database](docs/simulations/database.md) |
+| 6 | Kill every pod | Why two copies are not always enough | [Cascading failure](docs/simulations/cascading.md) |
+| 7 | Cut off a pod | A pod can be running and still get no customers | [Readiness](docs/simulations/readiness.md) |
 
-All 7 are in the dashboard. Each linked doc has the exact kubectl commands and what to look for.
+Finished all seven? Try the [interview questions](docs/interview-prep.md).
 
-After the simulations: [Interview Prep](docs/interview-prep.md) — 10 questions this lab prepares you to answer.
+## The full lab
 
-## Debugging Production Issues
+Press **Open the full lab** to see the whole cluster and all seven lessons on one page. Scroll down for a live map of every node and pod.
 
-If you're here because something is broken in production — not to learn Kubernetes from scratch — start here:
+![The full lab: 11 pods on three nodes, and the seven lessons](docs/images/dashboard.png)
 
-**[Symptom → Simulation guide →](docs/diagnose.md)**
+## Grafana
 
-Maps what you're seeing in prod (exit code 137, high latency, 503 on some requests) to the simulation that reproduces it, with exact kubectl commands to diagnose your actual cluster.
+Grafana draws the CPU, memory, restarts and errors of your pods. Open it at **http://localhost:30300** and log in with `admin` / `kubelab-grafana-2026`. Keep it next to the app during a lesson.
 
-Or use the **I'm debugging...** button in the UI to jump directly to the relevant simulation.
+[Which chart to look at in each lesson](docs/observability.md)
 
-## Monitoring
+## What runs in the cluster
 
-Open Grafana and (optionally) Prometheus **next to the KubeLab UI** so you can trigger simulations in one window and watch metrics in the other. Grafana: `kubectl port-forward -n kubelab svc/grafana 3000:3000` → http://localhost:3000 (login: `admin` / `kubelab-grafana-2026`). Prometheus: `kubectl port-forward -n kubelab svc/prometheus 9090:9090` → http://localhost:9090. Dashboard and data source are auto-provisioned in Grafana.
+| Pods | Count | Job |
+|---|---|---|
+| frontend | 2 | The web page |
+| backend | 2 | The shop. These are the pods you kill |
+| postgres | 1 | The database with your orders |
+| prometheus, grafana, kube-state-metrics | 1 each | Measurements and charts |
+| node-exporter | 1 per node | Measures each node |
 
-[Which panels to watch during each simulation →](docs/observability.md)
+That makes 11 pods on three nodes. [How it all fits together](docs/architecture.md)
 
-## Watch Out For
+## Something is wrong in production?
 
-**Join tokens expire in 60 seconds.** Run `microk8s add-node` immediately before each worker joins — not 2 minutes earlier. If it fails with `connection refused`, just generate a new token.
+Start with [what you are seeing](docs/diagnose.md): exit code 137, slow answers, or errors on some requests. It leads you to the matching lesson and to the commands for your own cluster. In the full lab, the **I'm debugging...** button does the same.
 
-**kubeconfig context matters.** If you have EKS or GKE configured: `kubectl config use-context microk8s` before deploying or you'll be deploying to the wrong cluster.
+## Other ways to run it
 
-**Both backend pods on the same node?** `kubectl get pods -n kubelab -o wide | grep backend` — if they're on the same node, draining it takes down both replicas simultaneously. Expected — it's a lab, not production.
+- **Build the cluster yourself,** with three virtual machines and MicroK8s: [setup guide](setup/k8s-cluster-setup.md). It takes longer, and you learn how nodes join a cluster. It needs [Multipass](https://multipass.run) and 12 GB of free memory.
+- **Use a cluster you already have,** with two worker nodes: check that `kubectl config current-context` is the right cluster, then run `./scripts/deploy-all.sh`.
+- **Only look around, without a cluster:** the [preview](setup/docker-compose-preview.md). Its pods are not real.
+
+### Port forwarding
+
+With your own cluster, open the app like this. Run each command in its own terminal and keep it open:
+
+| | Command | Open |
+|---|---|---|
+| KubeLab | `kubectl port-forward -n kubelab svc/frontend 8080:80` | http://localhost:8080 |
+| Grafana | `kubectl port-forward -n kubelab svc/grafana 3000:3000` | http://localhost:3000 |
+| Prometheus | `kubectl port-forward -n kubelab svc/prometheus 9090:9090` | http://localhost:9090 |
 
 ## Troubleshooting
 
-**Pods Pending?** `kubectl describe pod -n kubelab <name>` → read the Events section
+Run the `export KUBECONFIG` line from step 4 first if you used the quick start.
 
-**Frontend 404?** Use port-forward: `kubectl port-forward -n kubelab svc/frontend 8080:80` then open http://localhost:8080. Or check NodePort: `kubectl get svc -n kubelab frontend` (30080)
+**"Docker isn't running"**: start Docker, wait until it is ready, and run `up` again. You can run `up` as often as you like.
 
-**Backend errors?** `kubectl logs -n kubelab -l app=backend`
+**The page doesn't open**: run `kubectl get pods -n kubelab`. All 11 pods should be `Running`.
 
-**Grafana no data?** `kubectl get pods -n kubelab` — confirm prometheus and grafana are Running
+**A pod stays `Pending`**: run `kubectl describe pod -n kubelab <name>` and read the events at the end.
 
-**Simulations fail (403)?**
-```bash
-kubectl auth can-i delete pods --as=system:serviceaccount:kubelab:kubelab-backend-sa -n kubelab
-# If "no": kubectl apply -f k8s/security/rbac.yaml
-```
+**The page says the pods are not real**: you opened the preview. Your cluster is at http://localhost:30080.
 
-**Clean start?** `kubectl delete namespace kubelab` then re-run the deploy commands above (or `./scripts/deploy-all.sh`).
+**Grafana has no data**: wait two or three minutes after the start.
 
-**Build-and-push script hangs?** It is waiting for "Push images? (y/N)". Use `./scripts/build-and-push.sh <username> latest -y` to skip the prompt. See [docker-setup.md](setup/docker-setup.md#troubleshooting).
+**A lesson fails with 403**: run `kubectl apply -f k8s/security/rbac.yaml`.
 
-## Reference
+**Start from zero**: run `./scripts/local-cluster.sh down`, then `up`.
 
-[Architecture](docs/architecture.md) · [All Scenarios](docs/failure-scenarios.md) · [Interview Prep](docs/interview-prep.md) · [Docker Compose preview](setup/docker-compose-preview.md) · [MicroK8s Setup](setup/k8s-cluster-setup.md)
+## More guides
 
-## For Engineers Ready to Go Deeper
+[All lessons in one page](docs/failure-scenarios.md) · [Architecture](docs/architecture.md) · [Security decisions](docs/security-decisions.md) · [Build your own images](setup/docker-setup.md) · [Contributing](CONTRIBUTING.md)
 
-**[The Kubernetes Detective: Fix It Fast — Complete Troubleshooting Demo](https://osomudeya.gumroad.com/l/jabzk)** — A pod is crashing. `kubectl logs` shows nothing useful. Three engineers are watching you, and you have no idea where to start. This guide is the systematic debugging method that turns that moment from panic into a process. It's what separates engineers who guess from engineers who diagnose.
+## Optional paid guides
 
-## Start Here
+You don't need these to use KubeLab. They are by the same author.
 
-**The DevOps Operating System** — The structured path from confusion to a hireable engineer.
+- [The Kubernetes Detective](https://osomudeya.gumroad.com/l/jabzk): a step-by-step way to find out why a pod is crashing
+- [DevOps Operating System](https://osomudeya.gumroad.com/l/devops-atlas): a wider course with Linux, Git, Docker and Kubernetes
 
-It's a 6-week curriculum built around one progression: reading → building → understanding → explaining → getting hired. The first four phases give you a working local environment, Linux, Git, Docker, and Kubernetes running on MicroK8s. After that, the curriculum moves you into realistic production scenarios: real world tickets, infrastructure tasks, and a capstone enterprise system you build end-to-end.
+## License
 
-By the end, you won't need someone to walk you through a debugging session. You'll already know what to look for, and how to explain what you found.
-
-→ [Access DevOps Operating System](https://osomudeya.gumroad.com/l/devops-atlas) — Founding Engineer Price ($49). Standard price moves to $149. This is the last time it's here.
+[MIT](LICENSE)

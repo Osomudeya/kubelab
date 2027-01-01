@@ -35,7 +35,7 @@ fi
 cd "$PROJECT_ROOT"
 
 echo "📦 Starting services..."
-$COMPOSE_CMD up -d
+$COMPOSE_CMD up --build -d
 
 echo ""
 echo "⏳ Waiting for services to be healthy..."
@@ -59,13 +59,6 @@ else
     echo "⚠️  Frontend health check failed (may still be starting)"
 fi
 
-# Check postgres
-if $COMPOSE_CMD exec -T postgres pg_isready -U kubelab &> /dev/null; then
-    echo "✅ PostgreSQL is healthy"
-else
-    echo "⚠️  PostgreSQL health check failed"
-fi
-
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "✅ Services Started!"
@@ -76,7 +69,6 @@ echo "   Frontend: http://localhost:8080"
 echo "   Backend API: http://localhost:3000"
 echo "   Backend Health: http://localhost:3000/health"
 echo "   Backend Metrics: http://localhost:3000/metrics"
-echo "   PostgreSQL: localhost:5432"
 echo ""
 echo "📋 Useful Commands:"
 echo "   View logs:        $COMPOSE_CMD logs -f"

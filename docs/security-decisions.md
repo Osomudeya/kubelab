@@ -182,8 +182,12 @@ rules:
     resources: ["pods"]
     verbs: ["get", "list", "delete"]
   - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
+  # In a separate ClusterRole, because nodes are cluster-scoped:
+  - apiGroups: [""]
     resources: ["nodes"]
-    verbs: ["get", "list"]
+    verbs: ["get", "list", "patch"]
 ```
 
 ### Why RBAC Limits Backend to Namespace Scope
@@ -209,16 +213,25 @@ RBAC follows the **principle of least privilege**: grant only the minimum permis
 - List pods (for cluster status)
 - Get pod details (for status display)
 - Delete pods (for kill-pod simulation)
-- List nodes (for node status)
+- Evict pods (for drain-node)
+- List and patch nodes (for node status, cordon and uncordon)
 
 **Our Backend Doesn't Need**:
 - Create namespaces
 - Access secrets in other namespaces
-- Modify cluster-wide resources
+- Touch pods in any other namespace
 - Create ServiceAccounts
 - Modify Network Policies
 
-**Why This Matters**: Even if the backend is compromised, the attacker can only manipulate pods and nodes in the kubelab namespace. They can't access production workloads or cluster infrastructure.
+**Why This Matters**: Even if the backend is compromised, the attacker can only delete pods in the kubelab namespace. They can still cordon nodes, which stops new pods from landing on them anywhere in the cluster. That is the price of the drain lesson, and a good reason to run KubeLab on a throwaway cluster.
+
+### Who Can Press the Buttons
+
+KubeLab has no login. Anyone who can open the UI can run a simulation.
+
+- **Use port-forward**, which only listens on your own machine. Avoid exposing NodePort 30080 on a shared network.
+- **Other websites can't trigger it.** Simulation endpoints require an `X-KubeLab-Request` header, which browsers won't let another site send.
+- **Don't deploy KubeLab on a cluster you care about.**
 
 ## What Happens Without These Security Measures
 

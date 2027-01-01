@@ -134,6 +134,8 @@ spec:
           port: 443
         - protocol: TCP
           port: 16443
+        - protocol: TCP
+          port: 6443  # kubeadm and kind; 16443 is MicroK8s
 ---
 # Allow prometheus egress to Kubernetes API and scrape targets
 apiVersion: networking.k8s.io/v1
@@ -153,6 +155,8 @@ spec:
           port: 443
         - protocol: TCP
           port: 16443
+        - protocol: TCP
+          port: 6443  # kubeadm and kind; 16443 is MicroK8s
         - protocol: TCP
           port: 9090
         - protocol: TCP
@@ -266,4 +270,71 @@ spec:
           port: 443
         - protocol: TCP
           port: 16443
-
+        - protocol: TCP
+          port: 6443  # kubeadm and kind; 16443 is MicroK8s
+---
+# Backend pods call each other directly by pod IP in two simulations:
+#   - memory stress, to run inside the pod the UI picked
+#   - restore readiness, because a pod that fails readiness is out of the
+#     Service and can't be reached through it
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-backend-to-backend
+  namespace: kubelab
+spec:
+  podSelector:
+    matchLabels:
+      app: backend
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: backend
+      ports:
+        - protocol: TCP
+          port: 3000
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: backend
+      ports:
+        - protocol: TCP
+          port: 3000
+---
+# The two pages people open in a browser, through their NodePorts
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-browser-to-frontend
+  namespace: kubelab
+spec:
+  podSelector:
+    matchLabels:
+      app: frontend
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-browser-to-grafana
+  namespace: kubelab
+spec:
+  podSelector:
+    matchLabels:
+      app: grafana
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 3000

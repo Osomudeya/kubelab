@@ -3,20 +3,20 @@
 ```
 Browser → Frontend (React/Nginx :30080)
                ↓ /api/*
-          Backend (Node.js :30081)
+          Backend (Node.js :3000)
                ↓                    ↓
           PostgreSQL          Kubernetes API
 ```
 
-Backend lives inside the cluster and controls it. When you click "Kill Random Pod," the backend calls `DELETE /api/v1/namespaces/kubelab/pods/<name>` via its ServiceAccount token.
+Backend lives inside the cluster and controls it. When you kill a pod, the backend calls `DELETE /api/v1/namespaces/kubelab/pods/<name>` via its ServiceAccount token.
 
 ## Components
 
 | Component | Type | Port | Notes |
 |-----------|------|------|-------|
-| Frontend | Deployment (1) | 30080 | React app, served by Nginx. Nginx proxies `/api/*` to backend |
-| Backend | Deployment (2) | 30081 | Node.js. Calls Kubernetes API, serves cluster state to frontend |
-| PostgreSQL | StatefulSet (1) | 5432 | Simulation logs. StatefulSet for stable name + PVC |
+| Frontend | Deployment (2) | 30080 | React app, served by Nginx. Nginx proxies `/api/*` to backend |
+| Backend | Deployment (2) | 3000 (ClusterIP) | Node.js. Calls Kubernetes API, serves cluster state to frontend |
+| PostgreSQL | StatefulSet (1) | 5432 | The app's request counter. StatefulSet for stable name + PVC |
 | Prometheus | Deployment (1) | 9090 (ClusterIP — port-forward to access) | Scrapes metrics every 15s, 7-day retention |
 | Grafana | Deployment (1) | 30300 | Dashboards. Login: `admin` / `kubelab-grafana-2026` |
 | kube-state-metrics | Deployment (1) | — | Kubernetes object metrics (pod restarts, replica counts) |
@@ -32,20 +32,23 @@ The backend uses a ServiceAccount (`kubelab-backend-sa`) — no kubeconfig file.
 
 | Resource | Verbs |
 |----------|-------|
-| pods | get, list, watch, delete |
-| nodes | get, list, watch |
-| events | get, list, watch |
-| jobs | get, list, watch, create, delete |
-| statefulsets | get, list, watch, patch |
-| endpoints | get, list, watch |
+| pods | get, list, delete |
 | pods/eviction | create |
+| events | get, list |
+| statefulsets | get, list, patch |
 
-No cluster-wide permissions.
+`kubelab-node-role` is a ClusterRole, because nodes don't belong to a namespace:
+
+| Resource | Verbs | Why |
+|----------|-------|-----|
+| nodes | get, list, patch | Show nodes, cordon and uncordon |
+
+It grants nothing on pods, so the backend can't touch pods outside `kubelab`.
 
 ## NetworkPolicies
 
-- **Frontend**: ingress on port 80, egress to backend only
-- **Backend**: ingress from frontend, egress to postgres (:5432) + kubernetes API (:443)
+- **Frontend**: egress to backend only
+- **Backend**: ingress from frontend, Prometheus and other backend pods; egress to other backend pods, postgres (:5432) and the Kubernetes API (:443)
 - **Postgres**: ingress from backend only, no egress
 - **Prometheus**: scrapes all pods on :3000 (backend metrics) and :9100 (node-exporter)
 

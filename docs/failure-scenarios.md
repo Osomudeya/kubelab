@@ -8,13 +8,13 @@ Run in this order — each one teaches something different. **Want more detail a
 
 **Detailed guide:** [pod-kill.md](simulations/pod-kill.md)
 
-Deletes a backend pod. Kubernetes recreates it within 10 seconds.
+Deletes a backend pod. Kubernetes creates a replacement at once. It is Ready after 10–20 seconds.
 
 ```bash
 kubectl get pods -n kubelab -l app=backend -w
 ```
 
-Watch: `Running → Terminating` then a new pod: `Pending → Running`. Name changes — pods are immutable, this is a replacement, not a restart.
+Watch: `Running → Terminating` then a new pod: `Pending → Running`. The name changes because the pod was deleted and the ReplicaSet created a new one. A crashed container is different: it restarts in the same pod (see scenario 4).
 
 ```bash
 kubectl get events -n kubelab --sort-by=.lastTimestamp | tail -8
@@ -31,7 +31,7 @@ kubectl get events -n kubelab --sort-by=.lastTimestamp | tail -8
 
 **Detailed guide:** [node-drain.md](simulations/node-drain.md)
 
-Marks one node unschedulable, evicts all its pods to other nodes.
+Marks one node unschedulable and evicts KubeLab's pods from it. Replacements start on other nodes.
 
 ```bash
 kubectl get pods -n kubelab -o wide -w   # watch NODE column change
@@ -57,16 +57,17 @@ kubectl get pods -n kubelab -o wide | grep backend
 
 **Detailed guide:** [cpu-stress.md](simulations/cpu-stress.md)
 
-Runs a stress process inside a backend pod for 60 seconds. Pod hits its 200m CPU limit and gets throttled.
+Runs a busy loop inside a backend pod for 60 seconds. Pod hits its 200m CPU limit and gets throttled.
 
 ```bash
 kubectl top pods -n kubelab
 # One backend pod pegged at ~200m for 60s. Pod never restarts.
 ```
 
-**Insight**: CPU throttling is invisible. The pod is trying to use 2000m but the CFS scheduler freezes it 90% of the time. `kubectl top` shows usage at the ceiling — not what was denied. To see actual throttling:
+**Insight**: CPU throttling is invisible. The pod wants 1000m, so the CFS scheduler pauses it about 80% of the time. `kubectl top` shows usage at the ceiling — not what was denied. To see actual throttling:
 ```promql
-rate(container_cpu_cfs_throttled_seconds_total{namespace="kubelab"}[5m])
+rate(container_cpu_cfs_throttled_periods_total{namespace="kubelab"}[5m])
+  / rate(container_cpu_cfs_periods_total{namespace="kubelab"}[5m])
 ```
 
 High latency + normal-looking CPU metrics + no restarts = CPU limits set too low.
@@ -127,7 +128,7 @@ kubectl get endpoints -n kubelab postgres
 
 After restoring: same pod name (`postgres-0`), same PVC reattaches, zero data loss.
 
-**Insight**: StatefulSets guarantee `postgres-0` always gets PVC `postgres-data-postgres-0`. If the backend doesn't retry database connections, it stays broken until you restart backend pods even after Postgres recovers.
+**Insight**: StatefulSets guarantee `postgres-0` always gets PVC `postgres-data-postgres-0`. KubeLab's backend reconnects by itself. An app that doesn't retry stays broken until you restart it, even after Postgres recovers.
 
 **Back**: [OOMKill ←](#4-memory-stress-oomkill) · **Next**: [Cascading Failure →](#6-cascading-pod-failure)
 
@@ -137,7 +138,7 @@ After restoring: same pod name (`postgres-0`), same PVC reattaches, zero data lo
 
 **Detailed guide:** [cascading.md](simulations/cascading.md)
 
-Kills ALL backend pods at once. With `replicas: 2`, killing one leaves a healthy replica. Killing both creates **real downtime** — the Service has zero endpoints for 5–15 seconds.
+Kills ALL backend pods at once. With `replicas: 2`, killing one leaves a healthy replica. Killing both creates **real downtime** — the Service has zero endpoints for roughly 10–20 seconds.
 
 ```bash
 kubectl get endpoints -n kubelab backend -w
@@ -146,10 +147,11 @@ kubectl get endpoints -n kubelab backend -w
 
 ```bash
 kubectl get events -n kubelab --sort-by=.lastTimestamp | tail -10
-# Two SuccessfulDelete events at the same time. The gap before SuccessfulCreate = downtime.
+# Two Killing events, then two SuccessfulCreate events right away.
+# The downtime is the wait until the first new pod passes its readiness probe.
 ```
 
-**Insight**: `replicas: 2` protects against one pod dying. It doesn't protect against both dying simultaneously (bad deployment rollout, node running both replicas fails). Fix: pod anti-affinity + PodDisruptionBudget with `minAvailable: 1`.
+**Insight**: `replicas: 2` protects against one pod dying. It doesn't protect against both dying simultaneously (bad deployment rollout, node running both replicas fails). Spread replicas across nodes (node failure), add a PodDisruptionBudget (drains), and set `maxUnavailable: 0` (rollouts). None of these stop `kubectl delete pod`.
 
 **Back**: [DB Failure ←](#5-database-failure) · **Next**: [Readiness Probe →](#7-readiness-probe-failure)
 
@@ -174,10 +176,11 @@ kubectl get endpoints -n kubelab backend
 ```bash
 kubectl describe pod -n kubelab <failing-pod> | grep -A 5 "Conditions:"
 # Ready: False
-# ContainersReady: True   ← alive but not in rotation
+# ContainersReady: False   ← the probe marks the container not ready too
+# STATUS is still Running   ← alive, but not in rotation
 ```
 
-**Insight**: This is how intentional traffic removal works — blue/green deploys, maintenance windows, graceful drains. It's also how misconfigured readiness probes cause silent partial outages: pod shows `Running`, dashboards look fine, but 50% of traffic is silently failing.
+**Insight**: This is how intentional traffic removal works — blue/green deploys, maintenance windows, graceful drains. It's also how misconfigured readiness probes cause silent partial outages: pod shows `Running` and dashboards look fine, but half your capacity is gone.
 
 **Back**: [Cascading Failure ←](#6-cascading-pod-failure) · **Next**: [Observability →](observability.md)
 
@@ -193,4 +196,4 @@ kubectl describe pod -n kubelab <failing-pod> | grep -A 5 "Conditions:"
 | OOMKill | `kubectl describe pod ... \| grep "Last State" -A 8` | Exit Code: 137 |
 | DB Failure | `kubectl get pvc -n kubelab` | PVC stays Bound |
 | Cascading | `kubectl get endpoints -n kubelab backend -w` | ENDPOINTS → `<none>` |
-| Readiness | `kubectl describe pod ... \| grep "Ready:"` | Ready: False, ContainersReady: True |
+| Readiness | `kubectl get pods -n kubelab -l app=backend` | READY 0/1 while STATUS is Running |

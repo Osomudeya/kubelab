@@ -1,209 +1,67 @@
 /**
  * KubeLab Backend Server
- * Express server with Kubernetes API integration
- * Provides endpoints for cluster status and failure simulation
+ * Starts the app, and shuts it down the way the lessons recommend.
  */
 
 require('dotenv').config();
-const express = require('express');
-const cors = require('cors');
-const { initializeK8sClient } = require('./k8s-client');
 const logger = require('./middleware/logger');
-const { errorHandler, notFoundHandler } = require('./middleware/error-handler');
-const { register, httpRequestCounter, httpRequestDuration } = require('./utils/metrics');
-const readinessState = require('./utils/readiness-state');
+const { isMockMode } = require('./config');
+const { createApp } = require('./app');
 
-// Import routes
-const clusterRoutes = require('./routes/cluster');
-const simulationRoutes = require('./routes/simulation');
-
-// Initialize Express app
-const app = express();
 const PORT = process.env.PORT || 3000;
+const ENDPOINT_REMOVAL_MS = 3000; // time for the Service to stop sending us traffic
+const FORCE_EXIT_MS = 15000;
 
-// Middleware
-app.use(cors());
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+const mock = isMockMode();
+const state = { shuttingDown: false };
 
-// Request logging middleware
-app.use((req, res, next) => {
-  const startTime = Date.now();
-  
-  res.on('finish', () => {
-    const duration = (Date.now() - startTime) / 1000;
-    const route = req.route ? req.route.path : req.path;
-    
-    httpRequestCounter.inc({
-      method: req.method,
-      route: route,
-      status_code: res.statusCode
-    });
-    
-    httpRequestDuration.observe({
-      method: req.method,
-      route: route,
-      status_code: res.statusCode
-    }, duration);
-    
-    logger.info('HTTP Request', {
-      method: req.method,
-      path: req.path,
-      statusCode: res.statusCode,
-      duration: `${duration.toFixed(3)}s`
-    });
-  });
-  
-  next();
-});
-
-// Health check endpoint
-app.get('/health', (req, res) => {
-  const fs = require('fs');
-  const inCluster = fs.existsSync('/var/run/secrets/kubernetes.io/serviceaccount/token');
-  res.status(200).json({
-    success: true,
-    status: 'healthy',
-    mockMode: !inCluster,
-    timestamp: new Date().toISOString()
-  });
-});
-
-// Readiness probe endpoint
-// Returns 503 when the fail-readiness simulation is active — this causes
-// Kubernetes to remove this pod from Service endpoints (no new traffic).
-// The pod stays Running (liveness probe still passes). That's the point.
-app.get('/ready', async (req, res) => {
-  if (!readinessState.isHealthy()) {
-    const st = readinessState.status();
-    return res.status(503).json({
-      success: false,
-      status: 'not ready — readiness simulation active',
-      secondsRemaining: st.secondsRemaining,
-      timestamp: new Date().toISOString()
-    });
-  }
-
+function startServer() {
   try {
-    // Check if Kubernetes client is initialized
-    const { getK8sClient } = require('./k8s-client');
-    getK8sClient();
-    
-    res.status(200).json({
-      success: true,
-      status: 'ready',
-      timestamp: new Date().toISOString()
-    });
-  } catch (error) {
-    logger.error('Readiness check failed', { error: error.message });
-    res.status(503).json({
-      success: false,
-      status: 'not ready',
-      error: 'Kubernetes client not initialized',
-      timestamp: new Date().toISOString()
-    });
-  }
-});
-
-// Metrics endpoint for Prometheus
-app.get('/metrics', async (req, res) => {
-  try {
-    res.set('Content-Type', register.contentType);
-    const metrics = await register.metrics();
-    res.end(metrics);
-  } catch (error) {
-    logger.error('Failed to generate metrics', { error: error.message });
-    res.status(500).json({
-      success: false,
-      error: 'Failed to generate metrics'
-    });
-  }
-});
-
-// API routes
-app.use('/api/cluster', clusterRoutes);
-app.use('/api/simulate', simulationRoutes);
-
-// Root endpoint
-app.get('/', (req, res) => {
-  res.json({
-    success: true,
-    message: 'KubeLab Backend API',
-    version: '1.0.0',
-    endpoints: {
-      health: '/health',
-      readiness: '/ready',
-      metrics: '/metrics',
-      clusterStatus: '/api/cluster/status',
-      simulations: {
-        killPod: 'POST /api/simulate/kill-pod',
-        killAllPods: 'POST /api/simulate/kill-all-pods',
-        drainNode: 'POST /api/simulate/drain-node',
-        cpuStress: 'POST /api/simulate/cpu-stress',
-        memoryStress: 'POST /api/simulate/memory-stress',
-        dbFailure: 'POST /api/simulate/db-failure',
-        failReadiness: 'POST /api/simulate/fail-readiness',
-        restoreReadiness: 'POST /api/simulate/restore-readiness'
-      }
+    if (mock) {
+      logger.info('Mock mode: using an in-memory cluster. No Kubernetes API will be contacted.');
+    } else {
+      require('./k8s-client').initializeK8sClient();
     }
-  });
-});
-
-// 404 handler
-app.use(notFoundHandler);
-
-// Error handler (must be last)
-app.use(errorHandler);
-
-// Initialize Kubernetes client and start server
-async function startServer() {
-  try {
-    // Initialize Kubernetes client
-    logger.info('Initializing Kubernetes client...');
-    initializeK8sClient();
-    logger.info('Kubernetes client initialized successfully');
-    
-    // Start Express server
-    app.listen(PORT, '0.0.0.0', () => {
-      logger.info(`KubeLab Backend Server started`, {
+    return createApp({ mock, state }).listen(PORT, '0.0.0.0', () => {
+      logger.info('KubeLab Backend Server started', {
         port: PORT,
-        environment: process.env.NODE_ENV || 'development',
-        timestamp: new Date().toISOString()
+        mode: mock ? 'mock' : 'cluster',
+        environment: process.env.NODE_ENV || 'development'
       });
     });
   } catch (error) {
-    logger.error('Failed to start server', {
-      error: error.message,
-      stack: error.stack
-    });
+    logger.error('Failed to start server', { error: error.message, stack: error.stack });
     process.exit(1);
   }
 }
 
-// Handle unhandled promise rejections
-process.on('unhandledRejection', (reason, promise) => {
-  logger.error('Unhandled Rejection at:', { promise, reason });
+const server = startServer();
+
+// Graceful shutdown: keep serving briefly while endpoints update, then let
+// in-flight requests finish. Exiting at once would drop them, which is the
+// exact mistake the Kill Pod lesson warns about.
+function shutdown(signal) {
+  if (state.shuttingDown) return;
+  state.shuttingDown = true;
+  logger.info(`${signal} received, shutting down gracefully`);
+  setTimeout(() => process.exit(0), FORCE_EXIT_MS).unref();
+  setTimeout(() => {
+    server.close(async () => {
+      if (!mock) await require('./db').close();
+      process.exit(0);
+    });
+    server.closeIdleConnections();
+  }, process.env.NODE_ENV === 'production' ? ENDPOINT_REMOVAL_MS : 0);
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+
+process.on('unhandledRejection', (reason) => {
+  logger.error('Unhandled rejection', { error: reason?.message || String(reason) });
 });
 
-// Handle uncaught exceptions
 process.on('uncaughtException', (error) => {
-  logger.error('Uncaught Exception:', { error: error.message, stack: error.stack });
+  logger.error('Uncaught exception', { error: error.message, stack: error.stack });
   process.exit(1);
 });
-
-// Graceful shutdown
-process.on('SIGTERM', () => {
-  logger.info('SIGTERM received, shutting down gracefully');
-  process.exit(0);
-});
-
-process.on('SIGINT', () => {
-  logger.info('SIGINT received, shutting down gracefully');
-  process.exit(0);
-});
-
-// Start the server
-startServer();
-
-module.exports = app;
-

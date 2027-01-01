@@ -51,3 +51,7 @@ article.md
 
 # Local contributor display (do not publish)
 .mailmap
+
+
+#Ignore vscode AI rules
+.github/instructions/codacy.instructions.md

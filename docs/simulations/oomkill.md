@@ -11,9 +11,9 @@ kubectl get pods -n kubelab -l app=backend -w
 
 ```
 NAME                      READY   STATUS    RESTARTS
-backend-6d4f8b9c7-xk2qp  2/2     Running   0
-backend-6d4f8b9c7-xk2qp  0/2     OOMKilled 0          ← kernel killed it
-backend-6d4f8b9c7-xk2qp  2/2     Running   1          ← restarted
+backend-6d4f8b9c7-xk2qp  1/1     Running   0
+backend-6d4f8b9c7-xk2qp  0/1     OOMKilled 0          ← kernel killed it
+backend-6d4f8b9c7-xk2qp  1/1     Running   1          ← same pod, container restarted
 ```
 
 ## Find the Evidence
@@ -59,7 +59,7 @@ Slow memory leak pattern: pod runs fine for 8 hours → OOMKill → restart → 
 
 Alert on restart rate:
 ```promql
-rate(kube_pod_container_status_restarts_total{namespace="kubelab"}[1h]) > 3
+increase(kube_pod_container_status_restarts_total{namespace="kubelab"}[1h]) > 2
 ```
 
 Debug a leak:

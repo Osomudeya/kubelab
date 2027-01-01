@@ -1,6 +1,6 @@
 # Cascading Pod Failure
 
-Both backend replicas die simultaneously. The Service has zero endpoints. Requests fail for 5–15 seconds.
+Both backend replicas die simultaneously. The Service has zero endpoints. Requests fail for roughly 10–20 seconds.
 
 **Before clicking**: run this in a terminal:
 ```bash
@@ -31,7 +31,7 @@ backend  10.1.a.a:3000,10.1.b.b:3000     5m   ← fully recovered
 kubectl get events -n kubelab --sort-by=.lastTimestamp | tail -15
 # Look for: two "Killing" events at the same time
 #           then two "SuccessfulCreate" events
-# The gap between those two pairs = actual downtime duration
+# Creating pods is fast. The downtime is the wait for the first readiness probe to pass.
 ```
 
 ## Production Insight
@@ -52,6 +52,8 @@ affinity:
 # PodDisruptionBudget: block voluntary evictions that would leave 0 replicas
 minAvailable: 1
 ```
+
+A PodDisruptionBudget only covers evictions, such as `kubectl drain`. It does **not** stop `kubectl delete pod`, so it would not have prevented this simulation.
 
 **Back**: [DB Failure ←](database.md) · **Next**: [Readiness Probe →](readiness.md)
 

@@ -4,9 +4,18 @@
     "commonjs": true,
     "es2021": true
   },
-  "extends": ["eslint:recommended"],
+  "extends": [
+    "eslint:recommended"
+  ],
   "parserOptions": {
-    "ecmaVersion": 2021
+    "ecmaVersion": 2022
+  },
+  "rules": {
+    "no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_|next"
+      }
+    ]
   }
 }
-

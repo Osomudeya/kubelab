@@ -47,7 +47,11 @@ This is why StatefulSets exist. A Deployment for a database would mean each rest
 
 ## What Happens to the Application?
 
-Backend gets `ECONNREFUSED` when querying `postgres:5432`. If the app retries connections with backoff, it recovers automatically when Postgres comes back. If the app caches a failed connection (common with connection pools), it stays broken — restart backend pods after restoring the DB.
+Every app request writes to a counter in Postgres. While the database is down, those requests return 503, and you can watch that in the **Live Traffic** panel. The backend pods stay Ready, because their readiness probe deliberately doesn't check the database.
+
+After you restore, the backend reconnects by itself and the counter continues from its old value. That is your proof that the data survived.
+
+An app that never retries its connection would stay broken until someone restarted it.
 
 To see connection errors in the backend while Postgres is down:
 

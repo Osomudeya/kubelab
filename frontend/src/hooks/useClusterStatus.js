@@ -7,6 +7,7 @@
 import { useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import api from '../services/api';
+import { newerStatus } from '../lib/cluster';
 
 const fetchClusterStatus = async () => {
   const response = await api.get('/cluster/status');
@@ -15,14 +16,17 @@ const fetchClusterStatus = async () => {
 
 const SIM_ACTIVE_POLL_MS = 2000;
 
-export const useClusterStatus = (isSimulationActive = false) => {
+export const useClusterStatus = (isSimulationActive = false, activePollMs = SIM_ACTIVE_POLL_MS) => {
   const lastDataRef = useRef(null);
+  const lastAtRef = useRef(0);
   const pollIntervalRef = useRef(3000);
 
   return useQuery({
     queryKey: ['clusterStatus'],
     queryFn: async () => {
-      const data = await fetchClusterStatus();
+      const answer = await fetchClusterStatus();
+      const data = newerStatus(lastDataRef.current, answer, Date.now() - lastAtRef.current);
+      if (data === answer) lastAtRef.current = Date.now();
 
       if (!isSimulationActive) {
         const dataChanged = JSON.stringify(data) !== JSON.stringify(lastDataRef.current);
@@ -36,7 +40,7 @@ export const useClusterStatus = (isSimulationActive = false) => {
       lastDataRef.current = data;
       return data;
     },
-    refetchInterval: isSimulationActive ? SIM_ACTIVE_POLL_MS : () => pollIntervalRef.current,
+    refetchInterval: isSimulationActive ? activePollMs : () => pollIntervalRef.current,
     staleTime: 2000,
   });
 };

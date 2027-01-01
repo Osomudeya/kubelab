@@ -62,14 +62,14 @@ data:
         {
           "id": 1, "title": "Nodes Ready", "type": "stat",
           "gridPos": {"x": 0, "y": 0, "w": 6, "h": 4},
-          "targets": [{"expr": "nodes_ready", "refId": "A"}],
+          "targets": [{"expr": "max(nodes_ready)", "refId": "A"}],
           "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"value": 0, "color": "red"}, {"value": 1, "color": "green"}]}, "unit": "short"}},
           "options": {"colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto"}
         },
         {
           "id": 2, "title": "Total Pods", "type": "stat",
           "gridPos": {"x": 6, "y": 0, "w": 6, "h": 4},
-          "targets": [{"expr": "sum(pods_running)", "refId": "A"}],
+          "targets": [{"expr": "sum(max by (status) (pods_running))", "refId": "A"}],
           "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "unit": "short"}},
           "options": {"colorMode": "value", "graphMode": "none"}
         },
@@ -111,7 +111,7 @@ data:
         {
           "id": 7, "title": "Pods by Status", "type": "piechart",
           "gridPos": {"x": 12, "y": 12, "w": 12, "h": 8},
-          "targets": [{"expr": "sum by (status) (pods_running)", "refId": "A", "legendFormat": "{{status}}"}],
+          "targets": [{"expr": "max by (status) (pods_running)", "refId": "A", "legendFormat": "{{status}}"}],
           "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}}},
           "options": {"legend": {"displayMode": "table", "placement": "right"}, "pieType": "pie", "tooltip": {"mode": "single"}}
         },
@@ -119,9 +119,9 @@ data:
           "id": 8, "title": "HTTP Request Rate (requests/sec)", "type": "timeseries",
           "gridPos": {"x": 0, "y": 20, "w": 12, "h": 8},
           "targets": [
-            {"expr": "sum(rate(http_requests_total[5m]))", "refId": "A", "legendFormat": "Total Requests/sec"},
-            {"expr": "sum(rate(http_requests_total{status_code=~\"2..\"}[5m]))", "refId": "B", "legendFormat": "2xx Success"},
-            {"expr": "sum(rate(http_requests_total{status_code=~\"[45]..\"}[5m]))", "refId": "C", "legendFormat": "4xx/5xx Errors"}
+            {"expr": "sum(rate(http_requests_total[1m]))", "refId": "A", "legendFormat": "Total Requests/sec"},
+            {"expr": "sum(rate(http_requests_total{status_code=~\"2..\"}[1m]))", "refId": "B", "legendFormat": "2xx Success"},
+            {"expr": "sum(rate(http_requests_total{status_code=~\"[45]..\"}[1m]))", "refId": "C", "legendFormat": "4xx/5xx Errors"}
           ],
           "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "custom": {"drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never"}, "unit": "reqps"}},
           "options": {"tooltip": {"mode": "multi"}, "legend": {"displayMode": "list", "placement": "bottom"}}
@@ -136,20 +136,27 @@ data:
         {
           "id": 11, "title": "Backend pod CPU (millicores)", "type": "timeseries",
           "gridPos": {"x": 0, "y": 28, "w": 12, "h": 8},
-          "targets": [{"expr": "sum(rate(container_cpu_usage_seconds_total{namespace=\"kubelab\", pod=~\"backend-.*\"}[5m])) by (pod) * 1000", "refId": "A", "legendFormat": "{{pod}}"}],
+          "targets": [{"expr": "sum(rate(container_cpu_usage_seconds_total{namespace=\"kubelab\", pod=~\"backend-.*\", container=\"backend\"}[1m])) by (pod) * 1000", "refId": "A", "legendFormat": "{{pod}}"}],
           "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "custom": {"drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never"}, "unit": "short"}, "overrides": [{"matcher": {"id": "byName", "options": ".*"}, "properties": [{"id": "unit", "value": "short"}]}]},
           "options": {"tooltip": {"mode": "multi"}, "legend": {"displayMode": "list", "placement": "bottom"}}
         },
         {
           "id": 12, "title": "Backend container memory (Mi)", "type": "timeseries",
           "gridPos": {"x": 12, "y": 28, "w": 12, "h": 8},
-          "targets": [{"expr": "sum(container_memory_usage_bytes{namespace=\"kubelab\", pod=~\"backend-.*\"}) by (pod) / 1024 / 1024", "refId": "A", "legendFormat": "{{pod}}"}],
+          "targets": [{"expr": "sum(container_memory_working_set_bytes{namespace=\"kubelab\", pod=~\"backend-.*\", container=\"backend\"}) by (pod) / 1024 / 1024", "refId": "A", "legendFormat": "{{pod}}"}],
           "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "custom": {"drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never"}, "thresholds": {"mode": "absolute", "steps": [{"value": null, "color": "green"}, {"value": 200, "color": "yellow"}, {"value": 256, "color": "red"}]}, "unit": "short"}},
           "options": {"tooltip": {"mode": "multi"}, "legend": {"displayMode": "list", "placement": "bottom"}}
         },
         {
-          "id": 10, "title": "Simulation Events by Type", "type": "bargauge",
+          "id": 14, "title": "Backend pod CPU throttling (% of periods)", "type": "timeseries",
           "gridPos": {"x": 0, "y": 36, "w": 24, "h": 8},
+          "targets": [{"expr": "100 * sum by (pod) (rate(container_cpu_cfs_throttled_periods_total{namespace=\"kubelab\", pod=~\"backend-.*\", container=\"backend\"}[1m])) / sum by (pod) (rate(container_cpu_cfs_periods_total{namespace=\"kubelab\", pod=~\"backend-.*\", container=\"backend\"}[1m]))", "refId": "A", "legendFormat": "{{pod}}"}],
+          "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "custom": {"drawStyle": "line", "fillOpacity": 10, "lineWidth": 1, "showPoints": "never"}, "unit": "percent", "min": 0, "max": 100}},
+          "options": {"tooltip": {"mode": "multi"}, "legend": {"displayMode": "list", "placement": "bottom"}}
+        },
+        {
+          "id": 10, "title": "Simulation Events by Type", "type": "bargauge",
+          "gridPos": {"x": 0, "y": 44, "w": 24, "h": 8},
           "targets": [{"expr": "sum by (type) (increase(simulation_events_total{job=\"kubelab-backend\"}[$__range]))", "refId": "A", "legendFormat": "{{type}}"}],
           "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "unit": "short"}},
           "options": {"displayMode": "gradient", "orientation": "horizontal"}
