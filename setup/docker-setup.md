@@ -40,12 +40,12 @@ If you prefer manual steps:
 
 ```bash
 # Build
-cd backend && docker build -t <username>/kubelab-backend:latest .
-cd ../frontend && docker build -t <username>/kubelab-frontend:latest .
+cd backend && docker build -t <username>/kubelab-backend:17 .
+cd ../frontend && docker build -t <username>/kubelab-frontend:17 .
 
 # Push
-docker push <username>/kubelab-backend:15
-docker push <username>/kubelab-frontend:15
+docker push <username>/kubelab-backend:17
+docker push <username>/kubelab-frontend:17
 ```
 
 ## Verify
@@ -102,8 +102,8 @@ docker compose down
 ## Current Status
 
 ✅ **Images on Docker Hub**:
-- `veeno/kubelab-backend:15`
-- `veeno/kubelab-frontend:15`
+- `veeno/kubelab-backend:17`
+- `veeno/kubelab-frontend:17`
 
 ✅ **Manifests Updated**:
 - `k8s/base/backend.yaml` → Uses Docker Hub images
