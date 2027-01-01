@@ -2,726 +2,375 @@
  * Failure simulation endpoints
  * Every endpoint here performs a REAL Kubernetes operation via the API.
  * Nothing is mocked or faked — the cluster state actually changes.
+ * (Mock mode uses src/mock/ instead and never loads a Kubernetes client.)
  */
 
 const express = require('express');
+const os = require('os');
 const router = express.Router();
 const { getK8sClient } = require('../k8s-client');
 const logger = require('../middleware/logger');
+const { NAMESPACE } = require('../config');
 const { k8sOperationCounter, k8sOperationDuration, simulationEventsCounter } = require('../utils/metrics');
+const readinessState = require('../utils/readiness-state');
+const { drainNode, setUnschedulable, MERGE_PATCH } = require('../utils/drain');
+const { listBackendPods, postToPod } = require('../utils/pods');
+const { kubeStatus, kubeMessage } = require('../utils/kube-error');
+const { clampSeconds } = require('../utils/duration');
 
-const DEFAULT_NAMESPACE = 'kubelab';
-const BACKEND_LABEL_SELECTOR = 'app=backend';
+const selfName = () => process.env.HOSTNAME || os.hostname();
+const isForwarded = (req) => req.get('X-KubeLab-Forwarded') === '1';
 
-// Concurrency guard: only one in-process stress sim (cpu or memory) at a time.
-// Prevents queueing other API requests behind the stress loop.
+// Concurrency guard: only one in-process stress sim (cpu or memory) at a time per pod.
 let activeSimulation = null;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// POST /api/simulate/kill-pod
-// Deletes a random backend pod.
-// Kubernetes' Deployment controller notices the missing pod and immediately
-// creates a replacement — this is self-healing in action.
-// ─────────────────────────────────────────────────────────────────────────────
-router.post('/kill-pod', async (req, res, next) => {
-  const startTime = Date.now();
-
+/** Runs a simulation in the pod the learner picked (`target`): that pod gets the request, unless it is this one. */
+async function inTargetPod(req, res, next) {
+  const target = req.query.target || req.body?.target;
+  if (!target || target === selfName() || isForwarded(req)) return next();
   try {
-    const { k8sApi } = getK8sClient();
-    const namespace = req.body.namespace || DEFAULT_NAMESPACE;
-    const podName = req.body.podName;
-
-    logger.info('Attempting to kill pod', { namespace, podName: podName || 'random' });
-
-    let targetPod;
-
-    if (podName) {
-      const response = await k8sApi.readNamespacedPod(podName, namespace);
-      targetPod = response.body;
-    } else {
-      const podsResponse = await k8sApi.listNamespacedPod(
-        namespace, undefined, undefined, undefined, undefined, BACKEND_LABEL_SELECTOR
-      );
-      const pods = podsResponse.body.items;
-
-      if (pods.length === 0) {
-        return res.status(404).json({
-          success: false,
-          error: 'No backend pods found to delete'
-        });
-      }
-
-      targetPod = pods[Math.floor(Math.random() * pods.length)];
+    const pod = (await listBackendPods(getK8sClient().k8sApi)).find((p) => p.metadata.name === target);
+    if (!pod?.status?.podIP) {
+      return res.status(400).json({ success: false, error: `"${target}" is not a running KubeLab backend pod.` });
     }
-
-    const podToDelete = targetPod.metadata.name;
-
-    await k8sApi.deleteNamespacedPod(podToDelete, namespace);
-
-    const duration = (Date.now() - startTime) / 1000;
-    k8sOperationDuration.observe({ operation: 'delete', resource: 'pod' }, duration);
-    k8sOperationCounter.inc({ operation: 'delete', resource: 'pod', status: 'success' });
-    simulationEventsCounter.inc({ type: 'pod_kill' });
-
-    logger.info('Pod deleted successfully', { namespace, podName: podToDelete });
-
-    res.json({
-      success: true,
-      data: {
-        message: `Pod ${podToDelete} deleted. Kubernetes will recreate it automatically.`,
-        podName: podToDelete,
-        namespace,
-        whatToWatch: 'Run: kubectl get pods -n kubelab -w'
-      }
+    const reply = await postToPod(pod.status.podIP, `/api/simulate${req.path}`, req.body);
+    return res.status(reply.status).json(reply.data);
+  } catch (err) {
+    logger.error('Could not reach target pod', { target, error: err.message });
+    return res.status(502).json({
+      success: false,
+      error: `Could not reach pod "${target}": ${err.message}. Check the allow-backend-to-backend NetworkPolicy.`,
     });
-  } catch (error) {
-    const duration = (Date.now() - startTime) / 1000;
-    k8sOperationDuration.observe({ operation: 'delete', resource: 'pod' }, duration);
-    k8sOperationCounter.inc({ operation: 'delete', resource: 'pod', status: 'error' });
-
-    logger.error('Failed to delete pod', { error: error.message });
-
-    if (error.statusCode === 404) {
-      return res.status(404).json({ success: false, error: 'Pod not found — it may have already been deleted.' });
-    }
-    if (error.statusCode === 403) {
-      return res.status(403).json({ success: false, error: 'Permission denied. Check RBAC for the backend ServiceAccount.' });
-    }
-    next(error);
   }
-});
+}
 
-const DRAIN_TIMEOUT_MS = 90000;
-
-// ─────────────────────────────────────────────────────────────────────────────
-// POST /api/simulate/drain-node
-// Cordons a worker node (marks it unschedulable) then evicts all pods on it
-// using the Eviction API (respects PodDisruptionBudgets). 90s timeout with
-// partial success response if not all pods evict in time.
-// Use POST /api/simulate/uncordon-node to reverse this.
-// ─────────────────────────────────────────────────────────────────────────────
-router.post('/drain-node', async (req, res, next) => {
-  const startTime = Date.now();
-
-  try {
-    const { k8sApi, coreV1Api } = getK8sClient();
-    const { nodeName } = req.body || {};
-
-    if (!nodeName) {
-      return res.status(400).json({ success: false, error: 'nodeName is required. Send JSON body: { "nodeName": "<node-name>" }' });
-    }
-
-    logger.info('Draining node', { nodeName });
-
-    // Verify the node exists and is not a control-plane
-    const nodeResponse = await coreV1Api.readNode(nodeName);
-    const node = nodeResponse.body;
-
-    // Reject both standard kubeadm label and MicroK8s-specific control-plane label
-    const isControlPlane =
-      node.metadata.labels['node-role.kubernetes.io/control-plane'] ||
-      node.metadata.labels['node.kubernetes.io/microk8s-controlplane'];
-
-    if (isControlPlane) {
-      return res.status(400).json({ success: false, error: 'Cannot drain the control-plane node.' });
-    }
-
-    // Step 1: Cordon — mark the node unschedulable
-    const patchOpts = { headers: { 'Content-Type': 'application/merge-patch+json' } };
-    await coreV1Api.patchNode(
-      nodeName,
-      { spec: { unschedulable: true } },
-      undefined, undefined, undefined, undefined,
-      undefined, // force (position 7 — required before options)
-      patchOpts
-    );
-
-    logger.info('Node cordoned', { nodeName });
-
-    // Step 2: Evict all non-DaemonSet pods using Eviction API (respects PDBs)
-    const allPodsResponse = await k8sApi.listPodForAllNamespaces();
-    const podsOnNode = allPodsResponse.body.items.filter(p => p.spec.nodeName === nodeName);
-
-    const results = [];
-    const drainStart = Date.now();
-
-    for (const pod of podsOnNode) {
-      if (Date.now() - drainStart > DRAIN_TIMEOUT_MS) {
-        results.push({ podName: pod.metadata.name, skipped: true, reason: 'Drain timeout reached' });
-        continue;
+/** Run a Kubernetes operation with metrics, logging and readable errors. */
+function kubeRoute({ operation, resource, event, notFound }, handler) {
+  return async (req, res) => {
+    const startTime = Date.now();
+    const observe = (status) => {
+      k8sOperationDuration.observe({ operation, resource }, (Date.now() - startTime) / 1000);
+      k8sOperationCounter.inc({ operation, resource, status });
+    };
+    try {
+      const data = await handler(req, getK8sClient());
+      observe('success');
+      if (event) simulationEventsCounter.inc({ type: event });
+      res.json({ success: true, data });
+    } catch (err) {
+      observe('error');
+      const status = kubeStatus(err) || 500;
+      const message = kubeMessage(err);
+      logger.error(`${operation} ${resource} failed`, { status, error: message });
+      let error = message;
+      if (status === 404 && notFound) error = notFound;
+      if (status === 403 && !/rbac\.yaml/.test(message)) {
+        error = `Permission denied by Kubernetes: ${message}. Fix: kubectl apply -f k8s/security/rbac.yaml`;
       }
+      res.status(status >= 400 && status < 600 ? status : 500)
+        .json({ success: false, error, ...(err.data && { data: err.data }) });
+    }
+  };
+}
 
-      if (pod.metadata.ownerReferences?.some(ref => ref.kind === 'DaemonSet')) {
-        results.push({ podName: pod.metadata.name, skipped: true, reason: 'DaemonSet pod' });
-        continue;
-      }
+const fail = (statusCode, message, data) => Object.assign(new Error(message), { statusCode, data });
 
-      const evictionBody = {
-        apiVersion: 'policy/v1',
-        kind: 'Eviction',
-        metadata: { name: pod.metadata.name, namespace: pod.metadata.namespace }
-      };
+function requireNodeName(req) {
+  const nodeName = req.body?.nodeName;
+  if (typeof nodeName !== 'string' || !nodeName.trim()) {
+    throw fail(400, 'nodeName is required. Send JSON: { "nodeName": "<name from kubectl get nodes>" }');
+  }
+  return nodeName.trim();
+}
 
+// ─── Kill one backend pod ─────────────────────────────────────────────────────
+// Deletes a backend pod. The ReplicaSet controller notices the missing pod and
+// creates a replacement: self-healing in action.
+// Only backend pods in the kubelab namespace can be targeted.
+router.post('/kill-pod', kubeRoute(
+  { operation: 'delete', resource: 'pod', event: 'pod_kill', notFound: 'Pod not found. It may have already been deleted.' },
+  async (req, { k8sApi }) => {
+    const pods = await listBackendPods(k8sApi);
+    if (pods.length === 0) throw fail(404, 'No backend pods found to delete');
+
+    const requested = req.body?.podName;
+    const target = requested
+      ? pods.find((p) => p.metadata.name === requested)
+      : pods[Math.floor(Math.random() * pods.length)];
+    if (!target) throw fail(400, `"${requested}" is not a running KubeLab backend pod.`);
+
+    const podName = target.metadata.name;
+    await k8sApi.deleteNamespacedPod(podName, NAMESPACE);
+    logger.info('Pod deleted', { podName });
+    return {
+      message: `Pod ${podName} deleted. Kubernetes will create a replacement.`,
+      podName,
+      namespace: NAMESPACE,
+      whatToWatch: 'kubectl get pods -n kubelab -w',
+    };
+  }
+));
+
+// ─── Kill every backend pod ───────────────────────────────────────────────────
+// With both replicas gone there is a real gap until a replacement is Ready.
+router.post('/kill-all-pods', kubeRoute(
+  { operation: 'delete', resource: 'pod', event: 'kill_all_pods' },
+  async (req, { k8sApi }) => {
+    const pods = await listBackendPods(k8sApi);
+    if (pods.length === 0) throw fail(404, 'No backend pods found.');
+
+    const killed = [];
+    const failed = [];
+    await Promise.all(pods.map(async ({ metadata: { name } }) => {
       try {
-        if (typeof coreV1Api.createNamespacedPodEviction === 'function') {
-          await coreV1Api.createNamespacedPodEviction(
-            pod.metadata.name,
-            pod.metadata.namespace,
-            evictionBody
-          );
-        } else {
-          // Fallback: older client-node without Eviction API (PDBs not respected)
-          logger.warn('createNamespacedPodEviction not available, using deleteNamespacedPod');
-          await k8sApi.deleteNamespacedPod(pod.metadata.name, pod.metadata.namespace, undefined, 30);
-        }
-        results.push({ podName: pod.metadata.name, namespace: pod.metadata.namespace, evicted: true });
-        logger.info('Pod evicted', { podName: pod.metadata.name, nodeName });
-      } catch (e) {
-        const is429 = e.response?.statusCode === 429;
-        results.push({
-          podName: pod.metadata.name,
-          evicted: false,
-          error: e.message,
-          pdbBlocked: is429
-        });
-        if (is429) logger.info('Eviction blocked by PDB', { podName: pod.metadata.name });
+        await k8sApi.deleteNamespacedPod(name, NAMESPACE);
+        killed.push(name);
+      } catch (err) {
+        failed.push({ podName: name, error: kubeMessage(err), status: kubeStatus(err) });
       }
-    }
+    }));
+    if (killed.length === 0) throw fail(failed[0].status || 500, failed[0].error, { failed });
 
-    const duration = (Date.now() - startTime) / 1000;
-    k8sOperationDuration.observe({ operation: 'drain', resource: 'node' }, duration);
-    k8sOperationCounter.inc({ operation: 'drain', resource: 'node', status: 'success' });
-    simulationEventsCounter.inc({ type: 'node_drain' });
-
-    const evicted = results.filter(r => r.evicted).length;
-    const timedOut = results.some(r => r.reason === 'Drain timeout reached');
-
-    res.json({
-      success: true,
-      data: {
-        message: timedOut
-          ? `Node ${nodeName} cordoned. Drain timed out after 90s — ${evicted} pod(s) evicted; remaining may still be terminating.`
-          : `Node ${nodeName} cordoned and drained. Pods are rescheduling to other nodes.`,
-        nodeName,
-        cordoned: true,
-        evictionResults: results,
-        summary: {
-          total: podsOnNode.length,
-          evicted,
-          skipped: results.filter(r => r.skipped).length,
-          failed: results.filter(r => !r.evicted && !r.skipped).length
-        },
-        timedOut,
-        whatToWatch: `kubectl get nodes && kubectl get pods -n kubelab -o wide`,
-        howToRestore: `POST /api/simulate/uncordon-node with { "nodeName": "${nodeName}" }`
-      }
-    });
-  } catch (error) {
-    const duration = (Date.now() - startTime) / 1000;
-    k8sOperationDuration.observe({ operation: 'drain', resource: 'node' }, duration);
-    k8sOperationCounter.inc({ operation: 'drain', resource: 'node', status: 'error' });
-    logger.error('Failed to drain node', { error: error.message, nodeName: req.body.nodeName });
-
-    if (error.statusCode === 404) {
-      return res.status(404).json({ success: false, error: 'Node not found. Check the node name with: kubectl get nodes' });
-    }
-    if (error.statusCode === 403) {
-      return res.status(403).json({ success: false, error: 'Permission denied. The backend ClusterRole needs node patch permission.' });
-    }
-    next(error);
+    logger.info('Backend pods killed', { killed, failed });
+    return {
+      message: `${killed.length} backend pod(s) deleted at once. Requests fail until a replacement is Ready.`,
+      killed,
+      failed,
+      namespace: NAMESPACE,
+      whatToWatch: ['kubectl get pods -n kubelab -w', 'kubectl get endpoints -n kubelab backend -w'],
+    };
   }
-});
+));
 
-// ─────────────────────────────────────────────────────────────────────────────
-// POST /api/simulate/uncordon-node
-// Reverses a drain — marks the node schedulable again so new pods can land on it.
-// ─────────────────────────────────────────────────────────────────────────────
-router.post('/uncordon-node', async (req, res) => {
-  try {
-    const { coreV1Api } = getK8sClient();
-    const { nodeName } = req.body;
+// ─── Drain / uncordon ─────────────────────────────────────────────────────────
+// Uses the Eviction API, so PodDisruptionBudgets are respected. See utils/drain.js.
+router.post('/drain-node', kubeRoute(
+  { operation: 'drain', resource: 'node', event: 'node_drain', notFound: 'Node not found. Check the name with: kubectl get nodes' },
+  async (req, { k8sApi }) => {
+    const nodeName = requireNodeName(req);
+    logger.info('Draining node', { nodeName });
+    const result = await drainNode({ core: k8sApi, nodeName, namespace: NAMESPACE, selfPod: selfName() });
+    logger.info('Drain finished', { nodeName, ...result.summary });
 
-    if (!nodeName) {
-      return res.status(400).json({ success: false, error: 'nodeName is required' });
+    const { evicted, failed, pdbBlocked } = result.summary;
+    if (failed > 0 && evicted === 0) {
+      const reason = pdbBlocked > 0
+        ? 'a PodDisruptionBudget blocked every eviction'
+        : result.evictionResults.find((r) => r.evicted === false).error;
+      throw fail(409, `${nodeName} is cordoned, but no pods were evicted: ${reason}.`, result);
     }
+    return {
+      ...result,
+      partial: failed > 0,
+      message: failed > 0
+        ? `${nodeName} cordoned. ${evicted} pod(s) evicted, ${failed} could not be.`
+        : `${nodeName} cordoned and drained. Replacements are being scheduled on other nodes.`,
+      whatToWatch: 'kubectl get pods -n kubelab -o wide',
+    };
+  }
+));
 
-    logger.info('Uncordoning node', { nodeName });
-
-    const patchOpts = { headers: { 'Content-Type': 'application/merge-patch+json' } };
-    await coreV1Api.patchNode(
-      nodeName,
-      { spec: { unschedulable: false } },
-      undefined, undefined, undefined, undefined,
-      undefined, // force (position 7 — required before options)
-      patchOpts
-    );
-
-    simulationEventsCounter.inc({ type: 'node_uncordon' });
+router.post('/uncordon-node', kubeRoute(
+  { operation: 'uncordon', resource: 'node', event: 'node_uncordon', notFound: 'Node not found.' },
+  async (req, { k8sApi }) => {
+    const nodeName = requireNodeName(req);
+    await setUnschedulable(k8sApi, nodeName, false);
     logger.info('Node uncordoned', { nodeName });
-
-    res.json({
-      success: true,
-      data: {
-        message: `Node ${nodeName} is now schedulable again.`,
-        nodeName,
-        whatToWatch: 'kubectl get nodes'
-      }
-    });
-  } catch (error) {
-    const status = error.statusCode || error.response?.statusCode || 500;
-    const message = error.body?.message || error.message || 'Failed to uncordon node.';
-    logger.error('Failed to uncordon node', { error: message, status });
-    if (status === 404) {
-      return res.status(404).json({ success: false, error: 'Node not found.' });
-    }
-    if (status === 403) {
-      return res.status(403).json({ success: false, error: 'Permission denied — backend cannot patch nodes. Check ClusterRoleBinding for kubelab-backend-sa.' });
-    }
-    return res.status(status >= 400 && status < 600 ? status : 500).json({ success: false, error: message });
+    return { message: `Node ${nodeName} is now schedulable again.`, nodeName, whatToWatch: 'kubectl get nodes' };
   }
-});
+));
 
-// ─────────────────────────────────────────────────────────────────────────────
-// POST /api/simulate/cpu-stress
-// Burns CPU *inside this backend pod* for 60 seconds using a tight JS loop.
-//
-// Because this pod's CPU limit is 200m, the Linux CFS scheduler will throttle
-// it hard — the process tries to run flat-out but is paused ~80% of the time.
-//
-// What you will see:
-//   kubectl top pods -n kubelab        → backend pod pinned at ~200m (the limit)
-//   kubectl logs -n kubelab -l app=backend → "CPU stress running… complete"
-//   Grafana CPU panel                  → sustained plateau at the limit
-//
-// The pod stays ALIVE — this shows throttling, not crashing.
-// The OTHER backend replica continues serving requests normally.
-// ─────────────────────────────────────────────────────────────────────────────
-router.post('/cpu-stress', (req, res) => {
+// ─── CPU stress ───────────────────────────────────────────────────────────────
+// Burns CPU inside THIS pod with a single-threaded loop. It wants one full core
+// (1000m) and the limit is 200m, so the kernel pauses it roughly 80% of the time.
+// The pod stays alive: throttling slows things down, it doesn't kill.
+router.post('/cpu-stress', inTargetPod, (req, res) => {
   if (activeSimulation) {
     return res.status(409).json({
       success: false,
-      error: `Simulation already running: ${activeSimulation}. Wait for it to complete.`
+      error: `Simulation already running: ${activeSimulation}. Wait for it to complete.`,
     });
   }
   activeSimulation = 'cpu-stress';
 
-  const durationMs = (req.body.durationSeconds || 60) * 1000;
-  const podName = process.env.HOSTNAME || 'unknown';
-
-  logger.info('CPU stress starting inside this pod', { podName, durationMs });
+  const durationSeconds = clampSeconds(req.body?.durationSeconds, 60);
+  const podName = selfName();
+  logger.info('CPU stress starting inside this pod', { podName, durationSeconds });
   simulationEventsCounter.inc({ type: 'cpu_stress' });
-  k8sOperationCounter.inc({ operation: 'cpu_stress', resource: 'pod', status: 'success' });
 
-  // Respond immediately — the stress runs after the response is sent.
-  // If we didn't do this, the HTTP connection would hang until the stress ends.
+  // Respond first: the loop below would otherwise hold the response back.
   res.json({
     success: true,
     data: {
-      message: `CPU stress started in pod "${podName}". Running for ${durationMs / 1000}s.`,
+      message: `CPU stress started in pod "${podName}". Running for ${durationSeconds}s.`,
       podName,
-      durationSeconds: durationMs / 1000,
-      whatToWatch: [
-        'kubectl top pods -n kubelab',
-        'kubectl logs -n kubelab -l app=backend -f',
-        '# Watch: CPU column for the backend pods — one will peg at ~200m (the limit)'
-      ]
-    }
+      durationSeconds,
+      whatToWatch: ['kubectl top pods -n kubelab', 'kubectl logs -n kubelab -l app=backend -f'],
+    },
   });
 
-  // Burn CPU in 800 ms chunks, yielding between each so health-check requests
-  // can still get through (the pod stays alive — we want to show throttling).
-  // Longer chunks keep the pod pinned near the 200m limit so "kubectl top" shows it clearly.
-  const endTime = Date.now() + durationMs;
-  const chunkMs = 800;
-  let elapsed = 0;
-
+  // Short chunks with a yield between them, so health probes and requests are
+  // answered slowly rather than not at all.
+  const endTime = Date.now() + durationSeconds * 1000;
+  let nextLog = Date.now() + 10000;
   const burnChunk = () => {
-    if (Date.now() >= endTime) {
+    const now = Date.now();
+    if (now >= endTime) {
       activeSimulation = null;
-      logger.info('CPU stress complete', { podName, elapsed: `${Math.round(elapsed / 1000)}s` });
+      logger.info('CPU stress complete', { podName });
       return;
     }
-    const chunkEnd = Date.now() + chunkMs;
-    while (Date.now() < chunkEnd) {
-      Math.sqrt(Math.random() * Math.random());
+    if (now >= nextLog) {
+      logger.info('CPU stress running…', { podName, secondsLeft: Math.round((endTime - now) / 1000) });
+      nextLog = now + 10000;
     }
-    elapsed += chunkMs;
-    if (elapsed % 10000 === 0) {
-      logger.info('CPU stress running…', { podName, elapsed: `${elapsed / 1000}s` });
-    }
+    while (Date.now() < now + 200) Math.sqrt(Math.random());
     setImmediate(burnChunk);
   };
-
   setImmediate(burnChunk);
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// POST /api/simulate/memory-stress
-// Allocates memory *inside this backend pod* in 50 MB chunks until the kernel
-// kills the process for exceeding the 256 Mi container memory limit.
-//
-// Buffer.alloc() uses native (off-heap) memory, so it IS subject to the
-// container cgroup limit — unlike regular JS objects on the V8 heap.
-//
-// What you will see:
-//   kubectl get pods -n kubelab -w          → backend pod STATUS → OOMKilled
-//   kubectl describe pod -n kubelab <name>  → Last State: OOMKilled, Exit Code: 137
-//   kubectl get pods -n kubelab             → RESTARTS count increments
-//
-// The OTHER backend replica keeps serving requests during the OOMKill.
-// Exit code 137 = 128 + SIGKILL (signal 9) — the kernel sent no warning.
-// ─────────────────────────────────────────────────────────────────────────────
-router.post('/memory-stress', async (req, res) => {
+// ─── Memory stress ────────────────────────────────────────────────────────────
+// Allocates 50 MB at a time until the kernel kills the container for exceeding
+// its 256Mi limit. Buffers live outside the V8 heap, so the cgroup limit applies.
+// The container restarts in the SAME pod: same name, RESTARTS + 1.
+router.post('/memory-stress', inTargetPod, (req, res) => {
+  const thisPod = selfName();
+
   if (activeSimulation) {
     return res.status(409).json({
       success: false,
-      error: `Simulation already running: ${activeSimulation}. Wait for it to complete.`
+      error: `Simulation already running: ${activeSimulation}. Wait for it to complete.`,
     });
   }
-
-  const targetPodName = req.query.target || req.body.target;
-  const thisPodName = process.env.HOSTNAME || 'unknown';
-
-  // If target is set and is a different pod, proxy the request to that pod so stress runs there.
-  if (targetPodName && targetPodName !== thisPodName) {
-    try {
-      const { k8sApi } = getK8sClient();
-      const podsResponse = await k8sApi.listNamespacedPod(
-        DEFAULT_NAMESPACE, undefined, undefined, undefined, undefined, BACKEND_LABEL_SELECTOR
-      );
-      const targetPod = podsResponse.body.items.find(p => p.metadata.name === targetPodName);
-      if (!targetPod || !targetPod.status?.podIP) {
-        return res.status(400).json({
-          success: false,
-          error: `Target pod "${targetPodName}" not found or has no IP. Use kubelab namespace backend pod name.`
-        });
-      }
-      const podIP = targetPod.status.podIP;
-      const backendPort = process.env.PORT || 3000;
-      const body = JSON.stringify(req.body || {});
-      const data = await new Promise((resolve, reject) => {
-        const http = require('http');
-        const reqOpts = {
-          hostname: podIP,
-          port: backendPort,
-          path: '/api/simulate/memory-stress',
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }
-        };
-        const proxyReq = http.request(reqOpts, (proxyRes) => {
-          let chunks = '';
-          proxyRes.setEncoding('utf8');
-          proxyRes.on('data', d => { chunks += d; });
-          proxyRes.on('end', () => {
-            try { resolve({ status: proxyRes.statusCode, data: JSON.parse(chunks) }); }
-            catch { resolve({ status: proxyRes.statusCode, data: {} }); }
-          });
-        });
-        proxyReq.on('error', reject);
-        proxyReq.write(body);
-        proxyReq.end();
-      });
-      return res.status(data.status).json(data.data);
-    } catch (err) {
-      logger.error('Memory stress proxy failed', { error: err.message, target: targetPodName });
-      return res.status(502).json({
-        success: false,
-        error: `Failed to reach target pod "${targetPodName}": ${err.message}`
-      });
-    }
-  }
-
   activeSimulation = 'memory-stress';
-  const podName = thisPodName;
-  const chunkMB  = 50;                        // allocate 50 MB per step
-  const maxChunks = 8;                        // 8 × 50 MB = 400 MB > 256 Mi limit
-  const delayMs  = 800;                       // pause between chunks so logs stay readable
 
-  logger.info('Memory stress starting inside this pod — will OOMKill', { podName, targetMB: chunkMB * maxChunks });
+  const chunkMB = 50;
+  const maxChunks = 8; // 400 MB, comfortably past the 256Mi limit
+  logger.info('Memory stress starting inside this pod', { podName: thisPod, targetMB: chunkMB * maxChunks });
   simulationEventsCounter.inc({ type: 'memory_stress' });
-  k8sOperationCounter.inc({ operation: 'memory_stress', resource: 'pod', status: 'success' });
 
-  // Respond immediately — the allocation starts after the response is flushed.
-  // Without this, the frontend would never receive the response because the pod
-  // gets OOMKilled before the HTTP write completes.
   res.json({
     success: true,
     data: {
-      message: `Memory stress started in pod "${podName}". Allocating up to ${chunkMB * maxChunks} MB — limit is 256 Mi. This pod will OOMKill.`,
-      podName,
-      whatToWatch: [
-        'kubectl get pods -n kubelab -w',
-        `kubectl describe pod -n kubelab ${podName}`,
-        '# Look for: Last State: OOMKilled, Exit Code: 137'
-      ]
-    }
+      message: `Memory stress started in pod "${thisPod}". The limit is 256Mi, so this container will be OOMKilled.`,
+      podName: thisPod,
+      whatToWatch: ['kubectl get pods -n kubelab -w', `kubectl describe pod -n kubelab ${thisPod}`],
+    },
   });
 
-  // Allocate memory chunks after response is sent.
-  // We hold all buffers in the array so V8 cannot GC them.
-  const held = [];
-  let chunk = 0;
-
+  const held = []; // keep references so nothing is garbage-collected
   const allocateNext = () => {
-    if (chunk >= maxChunks) return; // unreachable if OOMKill happens first
-    chunk++;
-    const buf = Buffer.alloc(chunkMB * 1024 * 1024);
-    // Fill with non-zero data — prevents the allocator from deferring the pages
-    buf.fill(chunk);
-    held.push(buf);
-    logger.info(`Memory chunk allocated`, { chunk, totalMB: chunk * chunkMB, podName });
-    setTimeout(allocateNext, delayMs);
+    if (held.length >= maxChunks) {
+      // Only reachable when no memory limit is enforced (e.g. running locally).
+      logger.warn('Memory stress finished without an OOMKill: is a memory limit set?', { podName: thisPod });
+      held.length = 0;
+      activeSimulation = null;
+      return;
+    }
+    // Non-zero fill forces the kernel to back the pages with real memory.
+    held.push(Buffer.alloc(chunkMB * 1024 * 1024, 1));
+    logger.info('Memory chunk allocated', { totalMB: held.length * chunkMB, podName: thisPod });
+    setTimeout(allocateNext, 800);
   };
-
-  // Small initial delay gives the HTTP response time to flush to the client
-  setTimeout(allocateNext, 300);
+  setTimeout(allocateNext, 300); // let the HTTP response flush first
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// POST /api/simulate/db-failure
-// Scales the postgres StatefulSet to 0 replicas — the database disappears.
-// The backend will start returning "database connection" errors.
-// You will see:
-//   - The postgres pod terminate in `kubectl get pods -n kubelab`
-//   - Backend API errors for any DB-dependent requests
-// Use POST /api/simulate/restore-db to bring the database back.
-// ─────────────────────────────────────────────────────────────────────────────
-router.post('/db-failure', async (req, res, next) => {
-  const startTime = Date.now();
+// ─── Database failure / restore ───────────────────────────────────────────────
+// Scales the Postgres StatefulSet to 0 or 1. The PVC is untouched either way.
+// While it is down, POST /api/app/request returns 503.
+const scalePostgres = (appsV1Api, replicas) => appsV1Api.patchNamespacedStatefulSet(
+  'postgres', NAMESPACE, { spec: { replicas } },
+  undefined, undefined, undefined, undefined, undefined, MERGE_PATCH
+);
 
-  try {
-    const { appsV1Api } = getK8sClient();
-
-    logger.info('Simulating DB failure — scaling postgres to 0');
-
-    await appsV1Api.patchNamespacedStatefulSet(
-      'postgres',
-      DEFAULT_NAMESPACE,
-      { spec: { replicas: 0 } },
-      undefined, undefined, undefined, undefined,
-      undefined, // force (position 8 — required before options)
-      { headers: { 'Content-Type': 'application/merge-patch+json' } }
-    );
-
-    const duration = (Date.now() - startTime) / 1000;
-    k8sOperationCounter.inc({ operation: 'patch', resource: 'statefulset', status: 'success' });
-    k8sOperationDuration.observe({ operation: 'patch', resource: 'statefulset' }, duration);
-    simulationEventsCounter.inc({ type: 'db_failure' });
-
-    logger.info('Postgres scaled to 0 — DB failure active');
-
-    res.json({
-      success: true,
-      data: {
-        message: 'Postgres scaled to 0 replicas. Database is down.',
-        whatToWatch: [
-          `kubectl get pods -n kubelab -w`,
-          `kubectl get statefulset -n kubelab`,
-          `# Backend will return DB errors — try hitting the API`
-        ],
-        howToRestore: 'Click "Restore DB" or POST /api/simulate/restore-db'
-      }
-    });
-  } catch (error) {
-    k8sOperationCounter.inc({ operation: 'patch', resource: 'statefulset', status: 'error' });
-    logger.error('Failed to simulate DB failure', { error: error.message });
-
-    if (error.statusCode === 403) {
-      return res.status(403).json({ success: false, error: 'Permission denied. Check RBAC — the backend Role needs statefulsets patch permission.' });
-    }
-    if (error.statusCode === 404) {
-      return res.status(404).json({ success: false, error: 'Postgres StatefulSet not found. Is the app deployed?' });
-    }
-    next(error);
+router.post('/db-failure', kubeRoute(
+  { operation: 'patch', resource: 'statefulset', event: 'db_failure', notFound: 'Postgres StatefulSet not found. Is the app deployed?' },
+  async (req, { appsV1Api }) => {
+    await scalePostgres(appsV1Api, 0);
+    logger.info('Postgres scaled to 0');
+    return {
+      message: 'Postgres scaled to 0 replicas. Database is down.',
+      whatToWatch: ['kubectl get pods,pvc -n kubelab', 'kubectl get statefulset -n kubelab'],
+    };
   }
-});
+));
 
-// ─────────────────────────────────────────────────────────────────────────────
-// POST /api/simulate/restore-db
-// Scales postgres back to 1 replica — database comes back online.
-// ─────────────────────────────────────────────────────────────────────────────
-router.post('/restore-db', async (req, res, next) => {
-  try {
-    const { appsV1Api } = getK8sClient();
-
-    logger.info('Restoring DB — scaling postgres back to 1');
-
-    await appsV1Api.patchNamespacedStatefulSet(
-      'postgres',
-      DEFAULT_NAMESPACE,
-      { spec: { replicas: 1 } },
-      undefined, undefined, undefined, undefined,
-      undefined, // force (position 8 — required before options)
-      { headers: { 'Content-Type': 'application/merge-patch+json' } }
-    );
-
-    simulationEventsCounter.inc({ type: 'db_restore' });
+router.post('/restore-db', kubeRoute(
+  { operation: 'patch', resource: 'statefulset', event: 'db_restore', notFound: 'Postgres StatefulSet not found. Is the app deployed?' },
+  async (req, { appsV1Api }) => {
+    await scalePostgres(appsV1Api, 1);
     logger.info('Postgres scaled back to 1');
-
-    res.json({
-      success: true,
-      data: {
-        message: 'Postgres is coming back online (replicas: 1).',
-        whatToWatch: `kubectl get pods -n kubelab -w`
-      }
-    });
-  } catch (error) {
-    logger.error('Failed to restore DB', { error: error.message });
-    if (error.statusCode === 403) {
-      return res.status(403).json({ success: false, error: 'Permission denied. Check RBAC — statefulsets patch is required.' });
-    }
-    next(error);
+    return { message: 'Postgres is coming back online (replicas: 1).', whatToWatch: 'kubectl get pods -n kubelab -w' };
   }
-});
+));
 
-// ─────────────────────────────────────────────────────────────────────────────
-// POST /api/simulate/kill-all-pods
-// Deletes ALL backend pods simultaneously — no replicas survive.
-//
-// With replicas: 2 a single kill leaves 1 replica serving traffic.
-// This kills BOTH at once, causing 5-15 seconds of actual application downtime.
-// Kubernetes creates 2 replacements immediately, but there is a real gap.
-//
-// This demonstrates WHY replicas alone don't guarantee uptime without
-// PodDisruptionBudgets and pod anti-affinity.
-// ─────────────────────────────────────────────────────────────────────────────
-router.post('/kill-all-pods', async (req, res, next) => {
-  const startTime = Date.now();
-
-  try {
-    const { k8sApi } = getK8sClient();
-    const namespace = req.body.namespace || DEFAULT_NAMESPACE;
-
-    logger.info('Killing ALL backend pods', { namespace });
-
-    const podsResponse = await k8sApi.listNamespacedPod(
-      namespace, undefined, undefined, undefined, undefined, BACKEND_LABEL_SELECTOR
-    );
-    const pods = podsResponse.body.items;
-
-    if (pods.length === 0) {
-      return res.status(404).json({
-        success: false,
-        error: 'No backend pods found.'
-      });
-    }
-
-    const killed = [];
-    const failed = [];
-
-    await Promise.all(
-      pods.map(async (pod) => {
-        try {
-          await k8sApi.deleteNamespacedPod(pod.metadata.name, namespace);
-          killed.push(pod.metadata.name);
-          logger.info('Pod killed', { podName: pod.metadata.name });
-        } catch (e) {
-          failed.push({ podName: pod.metadata.name, error: e.message });
-          logger.warn('Failed to kill pod', { podName: pod.metadata.name, error: e.message });
-        }
-      })
-    );
-
-    const duration = (Date.now() - startTime) / 1000;
-    k8sOperationDuration.observe({ operation: 'delete', resource: 'pod' }, duration);
-    k8sOperationCounter.inc({ operation: 'delete', resource: 'pod', status: 'success' });
-    simulationEventsCounter.inc({ type: 'kill_all_pods' });
-
-    res.json({
-      success: true,
-      data: {
-        message: `${killed.length} backend pod(s) deleted simultaneously. Kubernetes is recreating them — expect 5-15s of downtime.`,
-        killed,
-        failed,
-        namespace,
-        whatToWatch: [
-          'kubectl get pods -n kubelab -w',
-          'kubectl get endpoints -n kubelab backend',
-          '# Watch: both pods Terminating simultaneously, endpoints go empty, new pods start'
-        ]
-      }
-    });
-  } catch (error) {
-    const duration = (Date.now() - startTime) / 1000;
-    k8sOperationDuration.observe({ operation: 'delete', resource: 'pod' }, duration);
-    k8sOperationCounter.inc({ operation: 'delete', resource: 'pod', status: 'error' });
-    logger.error('Failed to kill all pods', { error: error.message });
-
-    if (error.statusCode === 403) {
-      return res.status(403).json({ success: false, error: 'Permission denied. Check RBAC for the backend ServiceAccount.' });
-    }
-    next(error);
-  }
-});
-
-// ─────────────────────────────────────────────────────────────────────────────
-// POST /api/simulate/fail-readiness
-// Makes THIS backend pod fail its readiness probe for 120 seconds.
-//
-// The pod stays Running and passes its liveness probe — it won't restart.
-// But Kubernetes removes it from Service endpoints — it receives NO new traffic.
-// The other backend pod handles all requests.
-//
-// After 120 seconds the probe auto-restores and this pod re-enters the endpoints.
-//
-// This demonstrates the difference between liveness (is the process alive?) and
-// readiness (is the process ready to serve traffic?). Silent degradation — the
-// pod is Running in `kubectl get pods` but receiving zero traffic.
-// ─────────────────────────────────────────────────────────────────────────────
-router.post('/fail-readiness', (req, res) => {
-  const readinessState = require('../utils/readiness-state');
-  const durationMs = (req.body.durationSeconds || 120) * 1000;
-  const podName = process.env.HOSTNAME || 'unknown';
-
-  readinessState.failFor(durationMs);
+// ─── Readiness failure / restore ──────────────────────────────────────────────
+// Makes THIS pod return 503 from /ready. Kubernetes takes it out of the Service
+// but doesn't restart it, because /health (liveness) still passes.
+router.post('/fail-readiness', inTargetPod, (req, res) => {
+  const durationSeconds = clampSeconds(req.body?.durationSeconds, 120);
+  const podName = selfName();
+  readinessState.failFor(durationSeconds * 1000);
   simulationEventsCounter.inc({ type: 'readiness_fail' });
-
-  logger.info('Readiness probe simulation started — this pod will not receive traffic', {
-    podName,
-    durationSeconds: durationMs / 1000,
-  });
-
+  logger.info('Readiness probe failure started', { podName, durationSeconds });
   res.json({
     success: true,
     data: {
-      message: `Readiness probe on "${podName}" will fail for ${durationMs / 1000}s. This pod is now Running but not receiving traffic.`,
+      message: `Readiness probe on "${podName}" will fail for ${durationSeconds}s. The pod keeps running but leaves the Service.`,
       podName,
-      durationSeconds: durationMs / 1000,
+      durationSeconds,
       whatToWatch: [
-        'kubectl get pods -n kubelab',
-        '# STATUS stays Running — liveness passes, pod never restarts',
-        'kubectl get endpoints -n kubelab backend',
-        '# This pod\'s IP disappears from endpoints — traffic routes to the other replica',
-        'kubectl describe pod -n kubelab <this-pod>',
-        '# Conditions: Ready=False, but ContainersReady=True'
-      ]
-    }
+        'kubectl get pods -n kubelab -l app=backend   # READY 0/1, STATUS Running',
+        'kubectl get endpoints -n kubelab backend     # one IP fewer',
+      ],
+    },
   });
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// POST /api/simulate/restore-readiness
-// Manually restores the readiness probe before the auto-restore timer fires.
-// ─────────────────────────────────────────────────────────────────────────────
-router.post('/restore-readiness', (req, res) => {
-  const readinessState = require('../utils/readiness-state');
-  const podName = process.env.HOSTNAME || 'unknown';
-
+// A failing pod is out of the Service, so a restore request can never reach it
+// that way. Whichever pod receives the request tells every backend pod directly.
+router.post('/restore-readiness', async (req, res) => {
+  const thisPod = selfName();
   readinessState.restore();
+  if (isForwarded(req)) return res.json({ success: true, data: { podName: thisPod } });
+
   simulationEventsCounter.inc({ type: 'readiness_restore' });
+  const restored = [thisPod];
+  const unreachable = [];
+  try {
+    const others = (await listBackendPods(getK8sClient().k8sApi))
+      .filter((p) => p.metadata.name !== thisPod && p.status?.podIP);
+    await Promise.all(others.map(async (pod) => {
+      try {
+        const reply = await postToPod(pod.status.podIP, '/api/simulate/restore-readiness');
+        if (reply.status !== 200) throw new Error(`HTTP ${reply.status}`);
+        restored.push(pod.metadata.name);
+      } catch (err) {
+        unreachable.push({ podName: pod.metadata.name, error: err.message });
+      }
+    }));
+  } catch (err) {
+    logger.error('Could not list backend pods', { error: kubeMessage(err) });
+    return res.status(502).json({ success: false, error: `Could not list backend pods: ${kubeMessage(err)}` });
+  }
 
-  logger.info('Readiness probe restored', { podName });
-
+  if (unreachable.length > 0) {
+    logger.error('Readiness restore incomplete', { unreachable });
+    return res.status(502).json({
+      success: false,
+      error: `Could not reach ${unreachable.map((u) => u.podName).join(', ')}. It will recover on its own within 2 minutes.`,
+      data: { restored, unreachable },
+    });
+  }
   res.json({
     success: true,
     data: {
-      message: `Readiness probe on "${podName}" restored. This pod will rejoin Service endpoints within 5-10 seconds.`,
-      podName,
-      whatToWatch: [
-        'kubectl get endpoints -n kubelab backend',
-        '# This pod\'s IP will reappear once the readiness probe passes'
-      ]
-    }
+      message: 'Readiness restored. The pod rejoins the Service after its next successful probe (about 5 seconds).',
+      podName: req.body?.podName || thisPod,
+      restored,
+      whatToWatch: 'kubectl get endpoints -n kubelab backend',
+    },
   });
 });
 

@@ -9,6 +9,10 @@ const { getK8sClient } = require('../k8s-client');
 const logger = require('../middleware/logger');
 const { k8sOperationCounter, k8sOperationDuration, podsRunningGauge, nodesReadyGauge } = require('../utils/metrics');
 
+const { formatPod } = require('../utils/format-pod');
+const { isControlPlane } = require('../utils/drain');
+const { kubeStatus, kubeMessage } = require('../utils/kube-error');
+
 const DEFAULT_NAMESPACE = 'kubelab';
 
 // Simple in-memory cache for cluster status (2 second TTL)
@@ -31,113 +35,34 @@ router.get('/status', async (req, res, next) => {
   }
   
   try {
-    const clients = getK8sClient();
-    const { k8sApi, coreV1Api } = clients;
+    const { k8sApi, coreV1Api, appsV1Api } = getK8sClient();
     
-    // Check if Kubernetes API is available
-    if (!k8sApi || !coreV1Api) {
-      // Kubernetes API not available (e.g., Docker Compose testing without kubeconfig)
-      logger.info('Kubernetes API not available, returning mock data for Docker Compose testing');
-      const mockResponse = {
-        success: true,
-        data: {
-          namespace: 'kubelab',
-          pods: [],
-          nodes: [],
-          summary: {
-            totalPods: 0,
-            totalNodes: 0,
-            podsByStatus: {},
-            nodesByRole: {}
-          },
-          timestamp: new Date().toISOString(),
-          note: 'Kubernetes API not available. This is normal when running in Docker Compose. Deploy to Kubernetes to see real cluster data.'
-        }
-      };
-      clusterStatusCache = mockResponse;
-      cacheTimestamp = Date.now();
-      return res.json(mockResponse);
-    }
-    const namespace = req.query.namespace || DEFAULT_NAMESPACE;
+    const namespace = DEFAULT_NAMESPACE;
 
     logger.info('Fetching cluster status', { namespace });
 
-    // Fetch pods in the namespace
-    let podsResponse, nodesResponse;
-    try {
-      const podsPromise = k8sApi.listNamespacedPod(
-        namespace,
-        undefined, // pretty
-        undefined, // allowWatchBookmarks
-        undefined, // continue
-        undefined, // fieldSelector
-        undefined  // labelSelector
-      );
-
-      // Fetch all nodes
-      const nodesPromise = coreV1Api.listNode();
-
-      // Execute both requests in parallel
-      [podsResponse, nodesResponse] = await Promise.all([
-        podsPromise,
-        nodesPromise
-      ]);
-    } catch (apiError) {
-      // Kubernetes API call failed (e.g., exec auth issues in Docker Compose)
-      logger.warn('Kubernetes API call failed, returning mock data', { error: apiError.message });
-      const mockResponse = {
-        success: true,
-        data: {
-          namespace: 'kubelab',
-          pods: [],
-          nodes: [],
-          summary: {
-            totalPods: 0,
-            totalNodes: 0,
-            podsByStatus: {},
-            nodesByRole: {}
-          },
-          timestamp: new Date().toISOString(),
-          note: 'Kubernetes API not available. This is normal when running in Docker Compose. Deploy to Kubernetes to see real cluster data.'
-        }
-      };
-      clusterStatusCache = mockResponse;
-      cacheTimestamp = Date.now();
-      return res.json(mockResponse);
-    }
-
-    // Format pod information — include container state (OOMKilled, CrashLoopBackOff) and restart count
-    const pods = podsResponse.body.items.map(pod => {
-      const containerStatus = pod.status.containerStatuses?.[0];
-      const waitingReason = containerStatus?.state?.waiting?.reason;
-      const terminatedReason = containerStatus?.lastState?.terminated?.reason;
-      const actualStatus = (waitingReason || terminatedReason || pod.status.phase || '').toLowerCase();
-      const restartCount = containerStatus?.restartCount ?? 0;
-      return {
-        name: pod.metadata.name,
-        namespace: pod.metadata.namespace,
-        status: pod.status.phase,
-        actualStatus: actualStatus || pod.status.phase?.toLowerCase(),
-        restartCount,
-        nodeName: pod.spec.nodeName,
-        createdAt: pod.metadata.creationTimestamp,
-        labels: pod.metadata.labels,
-        containers: pod.spec.containers.map(c => ({
-          name: c.name,
-          image: c.image,
-          ready: pod.status.containerStatuses?.find(cs => cs.name === c.name)?.ready || false
+    const [podsResponse, nodesResponse, database] = await Promise.all([
+      k8sApi.listNamespacedPod(namespace),
+      coreV1Api.listNode(),
+      // Lets the UI offer "Restore" after a page reload. Optional: never fail the page for it.
+      appsV1Api.readNamespacedStatefulSet('postgres', namespace)
+        .then(({ body }) => ({
+          desiredReplicas: body.spec?.replicas ?? 1,
+          readyReplicas: body.status?.readyReplicas ?? 0
         }))
-      };
-    });
+        .catch((err) => {
+          logger.warn('Could not read postgres StatefulSet', { error: kubeMessage(err) });
+          return null;
+        })
+    ]);
+
+    const pods = podsResponse.body.items.map(formatPod);
 
     // Format node information
     const nodes = nodesResponse.body.items.map(node => ({
       name: node.metadata.name,
       // Standard kubeadm label OR MicroK8s-specific label
-      role: (
-        node.metadata.labels['node-role.kubernetes.io/control-plane'] ||
-        node.metadata.labels['node.kubernetes.io/microk8s-controlplane']
-      ) ? 'control-plane' : 'worker',
+      role: isControlPlane(node) ? 'control-plane' : 'worker',
       status: node.status.conditions?.find(c => c.type === 'Ready')?.status || 'Unknown',
       unschedulable: node.spec.unschedulable || false,
       createdAt: node.metadata.creationTimestamp,
@@ -160,7 +85,8 @@ router.get('/status', async (req, res, next) => {
       return acc;
     }, {});
     
-    // Set pod metrics by status
+    // Set pod metrics by status (reset first, or a status nobody has any more keeps its last value)
+    podsRunningGauge.reset();
     Object.keys(podsByStatus).forEach(status => {
       podsRunningGauge.set({ namespace, status }, podsByStatus[status]);
     });
@@ -179,8 +105,12 @@ router.get('/status', async (req, res, next) => {
       success: true,
       data: {
         namespace,
+        mock: false,
+        // Grows with every change in the cluster. Each backend pod has its own cache, so the UI needs it to skip an older answer.
+        version: podsResponse.body.metadata?.resourceVersion ?? null,
         pods,
         nodes,
+        database,
         summary: {
           totalPods: pods.length,
           totalNodes: nodes.length,
@@ -211,18 +141,18 @@ router.get('/status', async (req, res, next) => {
     
     // Provide user-friendly error messages
     let userMessage = 'Failed to fetch cluster status';
-    if (error.statusCode === 403) {
+    if (kubeStatus(error) === 403) {
       userMessage = 'Permission denied. Check RBAC permissions for the backend ServiceAccount.';
-    } else if (error.statusCode === 401) {
+    } else if (kubeStatus(error) === 401) {
       userMessage = 'Authentication failed. Check Kubernetes API credentials.';
     } else if (error.message?.includes('ECONNREFUSED')) {
       userMessage = 'Cannot connect to Kubernetes API. Ensure the cluster is running and accessible.';
     } else if (error.message) {
-      userMessage = `Failed to fetch cluster status: ${error.message}`;
+      userMessage = `Failed to fetch cluster status: ${kubeMessage(error)}`;
     }
     
     const friendlyError = new Error(userMessage);
-    friendlyError.statusCode = error.statusCode || 500;
+    friendlyError.statusCode = kubeStatus(error) || 500;
     next(friendlyError);
   }
 });
@@ -246,7 +176,7 @@ router.get('/events', async (req, res, next) => {
     const eventsResponse = await coreV1Api.listNamespacedEvent(
       DEFAULT_NAMESPACE,
       undefined, undefined, undefined, undefined, undefined,
-      limit
+      1000 // the API returns events by name, not newest first, so trim only after sorting
     );
 
     const events = eventsResponse.body.items
@@ -260,7 +190,8 @@ router.get('/events', async (req, res, next) => {
         count: e.count || 1,
       }))
       // Sort newest first so the feed shows latest at the top
-      .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+      .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
+      .slice(0, limit);
 
     k8sOperationCounter.inc({ operation: 'list', resource: 'events', status: 'success' });
 

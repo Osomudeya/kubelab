@@ -16,8 +16,8 @@ kubectl get endpoints -n kubelab backend -w
 Terminal 1 (pods):
 ```
 NAME                      READY   STATUS    RESTARTS
-backend-abc-xyz           1/2     Running   0     ← READY drops from 2/2 to 1/2
-backend-abc-def           2/2     Running   0     ← this one still healthy
+backend-abc-xyz           0/1     Running   0     ← READY drops from 1/1 to 0/1
+backend-abc-def           1/1     Running   0     ← this one still healthy
 ```
 
 Terminal 2 (endpoints):
@@ -43,11 +43,11 @@ The failing pod is `Running` but receiving **zero traffic**. It re-enters endpoi
 kubectl describe pod -n kubelab <failing-pod> | grep -A 10 "Conditions:"
 # Initialized:   True
 # Ready:         False      ← not in Service endpoints
-# ContainersReady: True     ← container is alive and running
+# ContainersReady: False    ← a failing readiness probe marks the container not ready
 # PodScheduled:  True
 
 kubectl describe pod -n kubelab <failing-pod> | grep -A 5 "Readiness:"
-# Readiness: http-get http://:3000/ready delay=5s timeout=3s period=5s
+# Readiness: http-get http://:3000/ready delay=10s timeout=3s period=5s
 # Last probe showed: HTTP probe failed with statuscode: 503
 ```
 
@@ -65,7 +65,7 @@ This is how you **intentionally** remove a pod from traffic without killing it:
 - Graceful drain: fail the readiness probe → wait for in-flight requests to complete → then terminate
 - Circuit breaking: detect a dependency failure → fail readiness → let other pods handle load
 
-Misconfigured probe that's too aggressive = pod removed from rotation for a random network blip. Result: 50% of traffic silently fails while both pods show `Running` in dashboards.
+Misconfigured probe that's too aggressive = pod removed from rotation for a random network blip. Result: the remaining pod takes double the load while both show `Running` in dashboards.
 
 **Back**: [Cascading Failure ←](cascading.md) · **Next**: [Observability & Grafana →](../observability.md)
 

@@ -41,6 +41,10 @@ if [ -f "$BACKEND_MANIFEST" ]; then
     else
         sed -i "s|image:.*kubelab-backend.*|image: $BACKEND_IMAGE|g" "$BACKEND_MANIFEST"
     fi
+    if ! grep -qF "image: $BACKEND_IMAGE" "$BACKEND_MANIFEST"; then
+        echo "❌ backend.yaml was not updated: no kubelab-backend image line found"
+        exit 1
+    fi
     echo "✅ Updated backend.yaml"
 else
     echo "⚠️  backend.yaml not found at $PROJECT_ROOT/$BACKEND_MANIFEST"
@@ -53,6 +57,10 @@ if [ -f "$FRONTEND_MANIFEST" ]; then
         sed -i '' "s|image:.*kubelab-frontend.*|image: $FRONTEND_IMAGE|g" "$FRONTEND_MANIFEST"
     else
         sed -i "s|image:.*kubelab-frontend.*|image: $FRONTEND_IMAGE|g" "$FRONTEND_MANIFEST"
+    fi
+    if ! grep -qF "image: $FRONTEND_IMAGE" "$FRONTEND_MANIFEST"; then
+        echo "❌ frontend.yaml was not updated: no kubelab-frontend image line found"
+        exit 1
     fi
     echo "✅ Updated frontend.yaml"
 else

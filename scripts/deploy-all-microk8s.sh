@@ -29,6 +29,7 @@ echo ""
 # Deploy namespace
 echo "📦 Creating namespace..."
 $KUBECTL apply -f "$K8S_DIR/base/namespace.yaml"
+KUBECTL="$KUBECTL" "$SCRIPT_DIR/create-secrets.sh"
 
 # Deploy security
 echo "🔒 Deploying security..."

@@ -4,7 +4,10 @@
 #
 # WHAT THIS DEMONSTRATES
 # ──────────────────────
-# When you click "Memory Stress (OOMKill)", the backend creates this Job.
+# The same OOMKill as the "Start Memory Stress" button, as a standalone Job you
+# apply yourself. The button doesn't use this file: it allocates memory inside a
+# backend pod, whose limit is 256Mi.
+#
 # The container deliberately tries to allocate MORE memory than its limit allows.
 # The Linux kernel's OOM killer fires and terminates the process.
 # Kubernetes records this as "OOMKilled" — visible in pod status.
@@ -24,9 +27,9 @@
 # ───────────────
 # Pod appears, then quickly enters OOMKilled:
 #   kubectl get pods -n kubelab -w
-#   mem-stress-xxxxx   0/1   OOMKilled   0     3s
-#   mem-stress-xxxxx   0/1   OOMKilled   1     8s   ← restarted, killed again
-#   mem-stress-xxxxx   0/1   OOMKilled   2     15s  ← backoffLimit hit → job fails
+#   memory-stress-manual-xxxxx   0/1   OOMKilled   0     3s
+#   memory-stress-manual-xxxxx   0/1   OOMKilled   1     8s   ← restarted, killed again
+#   memory-stress-manual-xxxxx   0/1   OOMKilled   2     15s  ← backoffLimit hit → job fails
 #
 # The "smoking gun" — this is exactly what you'd see in production:
 #   kubectl describe pod -n kubelab -l kubelab-simulation=memory-stress
@@ -71,7 +74,7 @@ metadata:
     kubelab-simulation: memory-stress
   annotations:
     kubelab/scenario: "memory-stress"
-    kubelab/trigger: "POST /api/simulate/memory-stress"
+    kubelab/trigger: "kubectl apply (manual alternative to the UI button)"
     kubelab/purpose: "Demonstrates OOMKill — intentional limit < allocation"
 spec:
   ttlSecondsAfterFinished: 180

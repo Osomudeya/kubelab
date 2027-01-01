@@ -4,9 +4,11 @@
 #
 # WHAT THIS DEMONSTRATES
 # ──────────────────────
-# When you click "CPU Stress (60s)", the backend creates this exact Job via:
+# The same throttling as the "Start CPU Stress" button, as a standalone Job you
+# apply yourself. The button doesn't use this file: it runs a busy loop inside a
+# backend pod, so you can see what throttling does to real requests.
 #
-#   batchV1Api.createNamespacedJob('kubelab', <job manifest>)
+#   kubectl apply -f k8s/simulation/03-cpu-stress-job.yaml
 #
 # A Job is a Kubernetes workload type that runs to completion — unlike a
 # Deployment which keeps pods running forever. It's the right primitive for
@@ -28,7 +30,7 @@
 # ───────────────
 # A new pod appears:
 #   kubectl get pods -n kubelab
-#   cpu-stress-<timestamp>-xxxxx   1/1   Running   0   5s
+#   cpu-stress-manual-xxxxx   1/1   Running   0   5s
 #
 # CPU spike on the scheduled node (updates every ~15s):
 #   watch kubectl top nodes
@@ -36,7 +38,7 @@
 #   kubelab-worker-2   420m         42%    ← spike on the node it landed on
 #
 # After 60 seconds, pod enters Completed state:
-#   cpu-stress-<timestamp>-xxxxx   0/1   Completed   0   65s
+#   cpu-stress-manual-xxxxx   0/1   Completed   0   65s
 #
 # Job is auto-deleted 120s after completion (ttlSecondsAfterFinished).
 #
@@ -62,7 +64,7 @@ metadata:
     kubelab-simulation: cpu-stress
   annotations:
     kubelab/scenario: "cpu-stress"
-    kubelab/trigger: "POST /api/simulate/cpu-stress"
+    kubelab/trigger: "kubectl apply (manual alternative to the UI button)"
     kubelab/purpose: "Demonstrates CPU resource limits and kernel throttling"
 spec:
   # Auto-delete the Job (and its pod) 2 minutes after it finishes.

@@ -1,0 +1,13 @@
+# A real Kubernetes cluster on one computer, using kind (Kubernetes in Docker).
+# Three nodes: one runs Kubernetes itself, two run your pods.
+# Used by scripts/local-cluster.sh
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: kubelab
+nodes:
+  - role: control-plane
+    extraPortMappings: # only reachable from this computer
+      - { containerPort: 30080, hostPort: 30080, listenAddress: "127.0.0.1" } # KubeLab
+      - { containerPort: 30300, hostPort: 30300, listenAddress: "127.0.0.1" } # Grafana
+  - role: worker
+  - role: worker

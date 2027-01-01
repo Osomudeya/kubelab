@@ -8,3 +8,95 @@
   }
 }
 
+
+/* Lesson stage: one dot per real request, travelling to the pod that answered it. */
+/* The stops are points on the curve drawn in ReplicaStage, so the dot stays on its line. */
+@keyframes request-travel {
+  0% { left: 50%; top: 0; opacity: 0; }
+  10% { opacity: 1; }
+  25% { left: calc(50% + var(--dx) * 0.156); top: 31%; }
+  50% { left: calc(50% + var(--dx) * 0.5); top: 46%; }
+  75% { left: calc(50% + var(--dx) * 0.844); top: 63%; }
+  90% { opacity: 1; }
+  100% { left: calc(50% + var(--dx)); top: 100%; opacity: 0; }
+}
+@keyframes pod-shatter {
+  0% { transform: none; opacity: 1; }
+  100% { transform: translate(var(--x), var(--y)) rotate(var(--r)) scale(0.5); opacity: 0; }
+}
+@keyframes pod-spawn { 0% { transform: scale(0.2); opacity: 0; } 70% { transform: scale(1.05); } 100% { transform: none; opacity: 1; } }
+@keyframes pod-breathe { 50% { opacity: 0.45; transform: scale(0.97); } }
+@keyframes pod-burst { 0% { transform: scale(1); opacity: 0.9; } 100% { transform: scale(1.45); opacity: 0; } }
+@keyframes pod-hit { 0%, 60% { opacity: 0; } 70% { opacity: 0.35; } 100% { opacity: 0; } }
+/* The same path, sideways: from the shop to the pods stacked beside it. */
+@keyframes request-across {
+  0% { left: 0; top: 50%; opacity: 0; }
+  10% { opacity: 1; }
+  25% { left: 32.5%; top: calc(50% + var(--dy) * 0.156); }
+  50% { left: 50%; top: calc(50% + var(--dy) * 0.5); }
+  75% { left: 67.5%; top: calc(50% + var(--dy) * 0.844); }
+  90% { opacity: 1; }
+  100% { left: 100%; top: calc(50% + var(--dy)); opacity: 0; }
+}
+@keyframes shop-dies { 0%, 100% { transform: none; } 15% { transform: translateX(-10px) rotate(-0.6deg); } 35% { transform: translateX(9px) rotate(0.5deg); } 55% { transform: translateX(-6px); } 75% { transform: translateX(4px); } }
+@keyframes shop-opens { 0% { opacity: 0; transform: scale(0.96); } 100% { opacity: 1; transform: none; } }
+@keyframes message-in { 0% { transform: translateY(24px); opacity: 0; } 100% { transform: none; opacity: 1; } }
+@keyframes sheet-up { 0% { transform: translateY(100%); } 100% { transform: none; } }
+@keyframes card-tap { 0%, 100% { transform: none; } 35% { transform: translateY(-5px) rotate(-7deg); } 60% { transform: translateY(1px) scale(0.95); } }
+@keyframes pay-bar { 0% { width: 4%; } 100% { width: 100%; } }
+@keyframes tick-pop { 0%, 25% { transform: scale(0); } 70% { transform: scale(1.25); } 100% { transform: none; } }
+@keyframes tick-draw { 0%, 45% { stroke-dashoffset: 24; } 100% { stroke-dashoffset: 0; } }
+@keyframes product-served { 0% { transform: translateY(40px) scale(0.5); opacity: 0; } 65% { transform: translateY(-6px) scale(1.08); opacity: 1; } 100% { transform: none; } }
+@keyframes receipt-print { 0%, 20% { transform: translateY(-100%); } 45% { transform: translateY(-58%); } 52% { transform: translateY(-58%); } 75% { transform: translateY(-22%); } 82% { transform: translateY(-22%); } 100% { transform: none; } }
+@keyframes steam { 0% { transform: translateY(4px); opacity: 0; } 50% { opacity: 0.9; } 100% { transform: translateY(-4px); opacity: 0; } }
+/* Lesson 2. The old pod drains where it is, like a battery. The new one then appears in its own place: nothing travels. */
+@keyframes pod-drain { from { transform: scaleY(1); } to { transform: scaleY(0); } }
+@keyframes picture-in { 0% { transform: translateY(12px); opacity: 0; } 100% { transform: none; opacity: 1; } }
+@keyframes machine-call { 50% { box-shadow: 0 0 0 7px rgb(255 255 255 / 0.16); } }
+/* A button or tag that is easy to miss: two small hops, then a rest. */
+@keyframes nudge { 0%, 72%, 100% { transform: none; } 78% { transform: translateY(-5px); } 84% { transform: none; } 90% { transform: translateY(-3px); } 95% { transform: none; } }
+@keyframes meter-fill { from { transform: scaleX(0.18); } to { transform: scaleX(0.97); } }
+@keyframes meter-full { 50% { opacity: 0.55; } }
+@keyframes bar-grow { from { transform: scaleX(0); } to { transform: none; } }
+@keyframes line-lit { from { background-color: transparent; } to { background-color: #1d4ed8; } }
+@keyframes type-in { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
+@keyframes confetti { 0% { transform: translateY(-10vh); } 100% { transform: translate(var(--drift), 110vh) rotate3d(0.4, 1, 0.6, var(--spin)); } }
+@keyframes headline-in { 0% { transform: scale(0.94); opacity: 0; } 100% { transform: none; opacity: 1; } }
+
+.request-dot { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 9999px; opacity: 0; animation: request-travel 800ms linear; }
+.pod-shard { position: absolute; width: 25%; height: 33.34%; background: #dc2626; opacity: 0; animation: pod-shatter 900ms cubic-bezier(0.15, 0.7, 0.3, 1); }
+.pod-spawn { animation: pod-spawn 600ms ease-out; }
+.pod-breathe { animation: pod-breathe 1.6s ease-in-out infinite; }
+.pod-glow { box-shadow: 0 0 48px rgb(59 130 246 / 0.45); }
+.pod-burst { position: absolute; inset: 0; border-radius: 1rem; border: 4px solid #86efac; opacity: 0; pointer-events: none; animation: pod-burst 1s ease-out 2; }
+.pod-hit { position: absolute; inset: 0; border-radius: 1rem; background: #fff; opacity: 0; pointer-events: none; animation: pod-hit 1s linear; }
+.request-dot.across { animation-name: request-across; }
+.shop-dies { animation: shop-dies 450ms ease-out; }
+.shop-opens { animation: shop-opens 400ms ease-out; }
+.message-in { animation: message-in 250ms ease-out; }
+.request-dot.mine { width: 20px; height: 20px; margin: -10px 0 0 -10px; box-shadow: 0 0 16px #fcd34d; }
+.sheet-up { animation: sheet-up 280ms cubic-bezier(0.2, 0.9, 0.3, 1); }
+.card-tap { animation: card-tap 700ms ease-in-out; }
+.pay-bar { animation: pay-bar 900ms ease-out forwards; }
+.tick-pop { animation: tick-pop 500ms ease-out; }
+.tick-draw { stroke-dasharray: 24; animation: tick-draw 650ms ease-out; }
+.product-served { animation: product-served 500ms ease-out; }
+.receipt { animation: receipt-print 1300ms linear; -webkit-mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% / 12px 100%; mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% / 12px 100%; }
+.steam { animation: steam 1.6s ease-in-out infinite; }
+.pod-drain { animation: pod-drain 2000ms linear both; } /* as long as STOP_MS in drainRun.js */
+.picture-in { animation: picture-in 500ms ease-out backwards; }
+.machine-call { animation: machine-call 1.6s ease-in-out infinite; }
+.nudge { animation: nudge 3.5s ease-in-out infinite; }
+.nudge:hover { animation: none; }
+.type-in { display: inline-block; animation: type-in 700ms steps(24) both; }
+.line-lit { background-color: #1d4ed8; animation: line-lit 500ms ease-out 600ms backwards; }
+.meter-fill { transform-origin: left; animation: meter-fill 4500ms linear both; } /* about as long as the real one takes */
+.meter-full { animation: meter-full 900ms ease-in-out infinite; }
+.bar-grow { transform-origin: left; animation: bar-grow 700ms ease-out both; }
+.hazard { background: repeating-linear-gradient(-45deg, #fbbf24 0 10px, #111827 10px 20px); }
+.confetti { position: absolute; top: 0; border-radius: 2px; transform: translateY(-10vh); animation: confetti 3s cubic-bezier(0.3, 0.2, 0.7, 0.9) both; }
+.headline-in { animation: headline-in 300ms ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .request-dot, .pod-shard, .pod-spawn, .pod-breathe, .pod-burst, .pod-hit, .headline-in, .shop-dies, .shop-opens, .message-in, .sheet-up, .card-tap, .pay-bar, .tick-pop, .tick-draw, .product-served, .receipt, .steam, .pod-drain, .picture-in, .machine-call, .nudge, .type-in, .line-lit, .meter-fill, .meter-full, .bar-grow { animation: none; }
+  .confetti { display: none; }
+}

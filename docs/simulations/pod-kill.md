@@ -1,6 +1,6 @@
 # Kill Pod
 
-Deletes a running backend pod via the Kubernetes API. Kubernetes recreates it within 10 seconds.
+Deletes a running backend pod via the Kubernetes API. Kubernetes creates a replacement at once. It is Ready after 10–20 seconds.
 
 **Before clicking**: open a terminal and run:
 ```bash
@@ -13,14 +13,16 @@ kubectl get pods -n kubelab -l app=backend -w
 
 ```
 NAME                       READY   STATUS        RESTARTS
-backend-6d4f8b9c7-xk2qp   2/2     Running       0
-backend-6d4f8b9c7-xk2qp   2/2     Terminating   0       ← deleted
-backend-6d4f8b9c7-n7mw3   0/2     Pending       0       ← new pod
-backend-6d4f8b9c7-n7mw3   0/2     ContainerCreating
-backend-6d4f8b9c7-n7mw3   2/2     Running       0       ← healthy
+backend-6d4f8b9c7-xk2qp   1/1     Running       0
+backend-6d4f8b9c7-xk2qp   1/1     Terminating   0       ← deleted
+backend-6d4f8b9c7-n7mw3   0/1     Pending       0       ← new pod
+backend-6d4f8b9c7-n7mw3   0/1     ContainerCreating
+backend-6d4f8b9c7-n7mw3   1/1     Running       0       ← healthy
 ```
 
-Name changed. That's a different pod — pods are immutable objects. Kubernetes never modifies them, only replaces them.
+The name changed, so that's a different pod. A ReplicaSet can only create new pods; it never brings a deleted one back.
+
+A **crashed container** is different: the kubelet restarts it inside the same pod, so the name stays and RESTARTS goes up. You'll see that in [OOMKill](oomkill.md).
 
 ## What Happened
 

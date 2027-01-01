@@ -12,7 +12,7 @@ rules:
   - apiGroups: [""]
     resources:
       - nodes
-      - nodes/proxy
+      - nodes/metrics  # CPU and memory of each container, from the kubelet
       - services
       - endpoints
       - pods

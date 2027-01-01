@@ -2,55 +2,69 @@ name: Validate
 
 on:
   push:
-    branches: [ main, develop ]
+    branches: [main, develop]
   pull_request:
-    branches: [ main, develop ]
+    branches: [main, develop]
+
+permissions:
+  contents: read
 
 jobs:
-  validate-yaml:
-    name: Validate YAML
+  test:
+    name: Test ${{ matrix.app }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [backend, frontend]
+    defaults:
+      run:
+        working-directory: ${{ matrix.app }}
     steps:
       - uses: actions/checkout@v4
-      
-      - name: Install yamllint
-        run: pip install yamllint
-      
-      - name: Validate Kubernetes manifests
-        run: |
-          yamllint -d relaxed k8s/**/*.yaml || true
-          echo "YAML validation complete (warnings are acceptable)"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: ${{ matrix.app }}/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build --if-present
 
-  validate-dockerfiles:
-    name: Validate Dockerfiles
+  preview:
+    name: Build images and run the preview
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      
-      - name: Install hadolint
-        run: |
-          wget -O /tmp/hadolint https://github.com/hadolint/hadolint/releases/latest/download/hadolint-Linux-x86_64
-          chmod +x /tmp/hadolint
-          sudo mv /tmp/hadolint /usr/local/bin/hadolint
-      
       - name: Lint Dockerfiles
         run: |
-          hadolint backend/Dockerfile || true
-          hadolint frontend/Dockerfile || true
-          echo "Dockerfile linting complete (warnings are acceptable)"
+          for app in backend frontend; do
+            docker run --rm -i hadolint/hadolint:v2.12.0 hadolint --failure-threshold error - < "$app/Dockerfile"
+          done
+      - run: docker compose up --build --wait --wait-timeout 120
+      - name: Run a simulation through nginx
+        run: |
+          curl -fsS http://localhost:8080/ | grep -q '<div id="root">'
+          curl -fsS http://localhost:8080/api/cluster/status | grep -q '"mock":true'
+          curl -fsS -X POST -H 'X-KubeLab-Request: 1' http://localhost:8080/api/simulate/kill-pod
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/api/simulate/kill-pod)
+          test "$code" = 403
+      - if: failure()
+        run: docker compose logs
 
-  check-secrets:
-    name: Check for Hardcoded Secrets
+  manifests:
+    name: Manifests, scripts and secrets
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      
-      - name: Check for hardcoded secrets
+      - name: Validate manifests against the Kubernetes schemas
         run: |
-          # Check for common secret patterns (excluding known safe values)
-          if grep -r "password.*=.*['\"].*[a-zA-Z0-9]{8,}" --include="*.yaml" --include="*.yml" --include="*.js" --include="*.jsx" k8s/ backend/ frontend/ | grep -v "kubelab-secure-password-123" | grep -v "kubelab-grafana-2026" | grep -v "postgres-secret"; then
-            echo "⚠️  Potential hardcoded secrets found. Review the output above."
-            exit 1
-          fi
-          echo "✅ No hardcoded secrets detected"
-
+          docker run --rm -v "$PWD/k8s:/k8s:ro" ghcr.io/yannh/kubeconform:v0.6.7 \
+            -strict -summary -kubernetes-version 1.29.0 -ignore-filename-pattern '\.json$' /k8s
+      - name: Check shell scripts
+        run: shellcheck --severity=error scripts/*.sh
+      - name: Check for hardcoded secrets
+        run: ./scripts/check-secrets.sh
+      - name: Both dashboard copies show the same panels
+        run: ./scripts/check-dashboards.py

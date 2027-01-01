@@ -9,7 +9,7 @@
 #   1. coreV1Api.patchNode(nodeName, { spec: { unschedulable: true } })
 #      → Cordons the node: no new pods are scheduled here
 #
-#   2. k8sApi.deleteNamespacedPod(pod.name, pod.namespace)  ← for each pod
+#   2. k8sApi.createNamespacedPodEviction(pod.name, 'kubelab', …)  ← for each KubeLab pod
 #      → Evicts pods (DaemonSet pods are skipped)
 #
 # Evicted pods are rescheduled by the scheduler onto the remaining nodes.

@@ -1,35 +1,34 @@
-/**
- * ClusterOverview — Cluster health at a glance with contextual tooltips
- */
+/** ClusterOverview: cluster health at a glance. Every number opens a terminal that shows what it counts. */
 
-import { Activity, Server, AlertCircle, CheckCircle, HelpCircle } from 'lucide-react';
-import Tooltip from './Tooltip';
+import { useState } from 'react';
+import { Activity, Server, AlertCircle, CheckCircle, Terminal } from 'lucide-react';
+import ClusterTerminal, { VIEWS } from './ClusterTerminal';
 
-const TOOLTIPS = {
-  'Total Pods':   'Every pod currently running in the kubelab namespace. A pod is the smallest deployable unit — one or more containers that share a network and storage.',
-  'Running Pods': 'Pods that passed their readiness probe and are actively receiving traffic. This is the number you want to match Total Pods.',
-  'Total Nodes':  'The machines (VMs) that make up your cluster. Pods are scheduled onto nodes by the Kubernetes scheduler.',
-  'Issues':       'Pods in Failed, CrashLoopBackOff, or Pending state. Pending means the scheduler can\'t place the pod — check resources or taints.',
+const CARDS = {
+  pods: { Icon: Activity, color: 'text-blue-600', bg: 'bg-blue-50' },
+  ready: { Icon: CheckCircle, color: 'text-green-600', bg: 'bg-green-50' },
+  nodes: { Icon: Server, color: 'text-purple-600', bg: 'bg-purple-50' },
+  issues: { Icon: AlertCircle, color: 'text-gray-500', bg: 'bg-gray-50' },
 };
 
-const StatCard = ({ label, value, Icon, color, bgColor }) => (
-  <div className={`${bgColor} rounded-xl p-4 border border-gray-200`}>
-    <div className="flex items-center justify-between">
-      <div>
-        <div className="flex items-center gap-1">
-          <p className="text-sm font-medium text-gray-600">{label}</p>
-          <Tooltip content={TOOLTIPS[label]} side="top" width="w-60">
-            <HelpCircle className="w-3.5 h-3.5 text-gray-300 hover:text-gray-500 cursor-help" />
-          </Tooltip>
-        </div>
-        <p className="text-2xl font-bold text-gray-900 mt-1">{value}</p>
-      </div>
-      <Icon className={`w-8 h-8 ${color}`} />
-    </div>
-  </div>
-);
+const StatCard = ({ id, value, onOpen }) => {
+  const { Icon, color, bg } = CARDS[id];
+  const alarm = id === 'issues' && value > 0;
+  return (
+    <button type="button" aria-label={`${VIEWS[id].label}: ${value}. Show them`} onClick={() => onOpen(id)}
+      className={`group rounded-xl border-2 p-4 text-left transition-all hover:-translate-y-0.5 hover:border-blue-600 hover:shadow-md ${alarm ? 'border-red-400 bg-red-50' : `border-gray-200 ${bg}`}`}>
+      <span className="flex items-center justify-between">
+        <span className="text-sm font-medium text-gray-700">{VIEWS[id].label}</span>
+        <Icon className={`w-6 h-6 ${alarm ? 'text-red-600' : color}`} aria-hidden="true" />
+      </span>
+      <span className="mt-1 block text-3xl font-bold text-gray-900">{value}</span>
+      <span className="mt-2 inline-flex items-center gap-1.5 text-sm font-semibold text-blue-700 group-hover:underline"><Terminal className="w-4 h-4" aria-hidden="true" /> Show them</span>
+    </button>
+  );
+};
 
-const ClusterOverview = ({ data, isLoading }) => {
+const ClusterOverview = ({ data, isLoading, onOpenLesson }) => {
+  const [open, setOpen] = useState(null);
   if (isLoading) {
     return (
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
@@ -45,39 +44,28 @@ const ClusterOverview = ({ data, isLoading }) => {
 
   if (!data?.data) return null;
 
-  const { summary, pods } = data.data;
-  const runningPods = pods?.filter(p => p.status === 'Running').length || 0;
-  const failedPods  = pods?.filter(p => ['Failed', 'CrashLoopBackOff'].includes(p.status)).length || 0;
-  const pendingPods = pods?.filter(p => p.status === 'Pending').length || 0;
-  const hasNoData = (summary?.totalPods ?? 0) === 0 && (summary?.totalNodes ?? 0) === 0;
-
-  const stats = [
-    { label: 'Total Pods',   value: summary?.totalPods || 0, icon: Activity,     color: 'text-blue-600',   bgColor: 'bg-blue-50' },
-    { label: 'Running Pods', value: runningPods,              icon: CheckCircle,  color: 'text-green-600',  bgColor: 'bg-green-50' },
-    { label: 'Total Nodes',  value: summary?.totalNodes || 0, icon: Server,       color: 'text-purple-600', bgColor: 'bg-purple-50' },
-    { label: 'Issues',       value: failedPods + pendingPods, icon: AlertCircle,  color: 'text-red-600',    bgColor: failedPods + pendingPods > 0 ? 'bg-red-50' : 'bg-gray-50' },
-  ];
+  const counts = Object.fromEntries(Object.entries(VIEWS).map(([id, view]) => [id, view.rows(data.data).length]));
+  const hasNoData = counts.pods === 0 && counts.nodes === 0;
 
   return (
-    <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
+    <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-4 sm:p-6">
       <div className="flex items-center justify-between mb-4">
         <h2 className="text-lg font-semibold text-gray-900">Cluster Overview</h2>
         {data.data.timestamp && (
-          <span className="text-xs text-gray-400">
+          <span className="text-xs text-gray-500">
             Updated {Math.floor((Date.now() - new Date(data.data.timestamp).getTime()) / 1000)}s ago
           </span>
         )}
       </div>
       {hasNoData && (
         <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-4">
-          No cluster data. These cards are live stats from the API. If you use port-forward, ensure the backend is reachable (see README). Mock mode shows zeros.
+          No cluster data. These cards are live stats from the API. If you use port-forward, ensure the backend is reachable (see README).
         </p>
       )}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4" role="region" aria-label="Cluster stats (read-only)">
-        {stats.map(s => (
-          <StatCard key={s.label} label={s.label} value={s.value} Icon={s.icon} color={s.color} bgColor={s.bgColor} />
-        ))}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4" role="group" aria-label="Cluster numbers">
+        {Object.keys(VIEWS).map((id) => <StatCard key={id} id={id} value={counts[id]} onOpen={setOpen} />)}
       </div>
+      {open && <ClusterTerminal view={open} data={data.data} onClose={() => setOpen(null)} onOpenLesson={onOpenLesson} />}
     </div>
   );
 };

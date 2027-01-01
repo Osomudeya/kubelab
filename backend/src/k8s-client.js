@@ -66,7 +66,7 @@ function initializeK8sClient() {
         kubeconfigError: kubeconfigError.message,
         kubeconfigPath: process.env.KUBECONFIG || '~/.kube/config'
       });
-      throw new Error('Unable to initialize Kubernetes client. Ensure kubeconfig is configured. For Docker Compose testing, mount your kubeconfig: -v ~/.kube/config:/home/node/.kube/config:ro');
+      throw new Error('Unable to initialize Kubernetes client. Ensure kubeconfig is configured. For local development set KUBECONFIG and KUBELAB_ALLOW_KUBECONFIG=true, or use KUBELAB_MODE=mock.');
     }
   }
 

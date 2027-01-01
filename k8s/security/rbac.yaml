@@ -14,11 +14,11 @@ metadata:
   name: kubelab-backend-role
   namespace: kubelab
 rules:
-  # Read and delete pods (kill-pod, drain-node)
+  # Read and delete pods (kill-pod, kill-all-pods)
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "delete"]
-  # Create pod evictions (drain-node uses Eviction API so PDBs are respected)
+  # Evict pods (drain-node). Evictions respect PodDisruptionBudgets; deletes do not.
   - apiGroups: [""]
     resources: ["pods/eviction"]
     verbs: ["create"]
@@ -26,10 +26,6 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["get", "list"]
-  # Create and delete Jobs (cpu-stress, memory-stress)
-  - apiGroups: ["batch"]
-    resources: ["jobs"]
-    verbs: ["get", "list", "create", "delete"]
   # Patch StatefulSets (db-failure, restore-db)
   - apiGroups: ["apps"]
     resources: ["statefulsets"]
@@ -52,7 +48,8 @@ subjects:
 
 ---
 # Cluster-scoped role: nodes are cluster-wide resources, so a ClusterRole is required
-# This allows the backend to read, cordon, and uncordon nodes (drain-node, uncordon-node)
+# This allows the backend to read, cordon, and uncordon nodes (drain-node, uncordon-node).
+# It deliberately grants nothing on pods: the backend can only touch pods in kubelab.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -61,17 +58,6 @@ rules:
   - apiGroups: [""]
     resources: ["nodes"]
     verbs: ["get", "list", "patch"]
-  - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["get", "list", "delete"]
-  # Create pod evictions in any namespace (drain-node uses Eviction API; PDBs respected)
-  - apiGroups: [""]
-    resources: ["pods/eviction"]
-    verbs: ["create"]
-  # Read PDBs (optional: for visibility when eviction is blocked by PDB)
-  - apiGroups: ["policy"]
-    resources: ["poddisruptionbudgets"]
-    verbs: ["get", "list"]
 
 ---
 apiVersion: rbac.authorization.k8s.io/v1

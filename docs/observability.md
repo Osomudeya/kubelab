@@ -22,8 +22,9 @@ Login: `admin` / `kubelab-grafana-2026`. Dashboard and data source auto-provisio
 | Pod Status (Pods by Status) | Running / Pending / Failed | Any sim — state transitions |
 | Backend pod CPU (millicores) | Per-pod CPU usage | **CPU Stress** — one pod flat at ~200m for 60s |
 | Backend container memory (Mi) | Per-pod memory usage | **OOMKill** — line climbs, drops to 0, reappears |
+| Backend pod CPU throttling (% of periods) | How often the kernel pauses each pod | **CPU Stress** — jumps for one pod; `kubectl top` can't show this |
 | Node CPU / Memory | Node-level load | **Drain Node** — load shifts to remaining nodes |
-| HTTP Request Rate | requests/s, 2xx vs 4xx/5xx | **DB Failure**, **Cascading**, **Readiness** — errors spike when backend or DB is down |
+| HTTP Request Rate | requests/s, 2xx vs 4xx/5xx | **DB Failure** — 5xx rises. **Cascading** — the line drops instead, because a dead backend can't count requests |
 | Simulation Events (Last Hour) | Total sim events | Tracks which sims you've run |
 | Simulation Events by Type | Breakdown by type (pod_kill, cpu_stress, etc.) | Tracks which sims you've run |
 
@@ -33,13 +34,13 @@ Use this mapping to know which panels to watch for each simulation. All panels a
 
 | Simulation | Panels to watch | What you’ll see |
 |------------|------------------|-----------------|
-| **1. Kill Pod** | Pod Restart Count (Last Hour), Pod Restart Per Pod, Pods by Status, Total Pods | Restart count +1; brief gap in Pods by Status then recovery; Simulation Events (by type) shows `pod_kill` |
+| **1. Kill Pod** | Pod Restart Count (Last Hour), Pod Restart Per Pod, Pods by Status, Total Pods | Restart count does **not** change, because this is a new pod; brief gap in Pods by Status then recovery; Simulation Events (by type) shows `pod_kill` |
 | **2. Drain Node** | **Nodes Cordoned**, Node CPU/Memory Over Time, Pods by Status, Total Pods | Nodes Cordoned → 1; load shifts on Node CPU/Memory; pods move off drained node |
 | **3. OOMKill (Memory Stress)** | **Backend container memory (Mi)**, Pod Restart Count (Last Hour), Pod Restart Per Pod, Pods by Status | Memory line climbs toward 256Mi, drops to 0 (OOMKill), reappears; restarts +1; Simulation Events shows `memory_stress` |
 | **4. DB Failure** | Pods by Status, Total Pods, HTTP Request Rate | postgres-0 gone then back; errors spike during outage; Simulation Events shows `db_failure` / `db_restore` |
-| **5. CPU Stress** | **Backend pod CPU (millicores)**, Pod Restart Per Pod | One backend pod line flat at ~200m for ~60s; no restarts; Simulation Events shows `cpu_stress` |
-| **6. Cascading Failure** | HTTP Request Rate (4xx/5xx), Pods by Status, Total Pods, Simulation Events | Error spike 5–15s; both backend pods gone then back; Simulation Events shows `kill_all_pods` |
-| **7. Readiness Probe** | Pods by Status, Pod Restart Per Pod, HTTP Request Rate | No restarts; one pod out of rotation; errors spike only if both pods fail readiness; Simulation Events shows `readiness_fail` / `readiness_restore` |
+| **5. CPU Stress** | **Backend pod CPU (millicores)**, **Backend pod CPU throttling**, Pod Restart Per Pod | One backend pod line flat at ~200m for ~60s; no restarts; Simulation Events shows `cpu_stress` |
+| **6. Cascading Failure** | HTTP Request Rate (4xx/5xx), Pods by Status, Total Pods, Simulation Events | Request rate drops for 10–20s, with no error spike: the failed requests never reached a backend that could count them. The UI's Live Traffic panel measures from outside, so it does show them; Simulation Events shows `kill_all_pods` |
+| **7. Readiness Probe** | Pods by Status, Pod Restart Per Pod, HTTP Request Rate | No restarts and no errors; one pod out of rotation; Simulation Events shows `readiness_fail` / `readiness_restore` |
 
 ## Prometheus Queries
 
@@ -49,8 +50,9 @@ Run at `http://localhost:9090` (after port-forwarding):
 # Pod restart rate
 rate(kube_pod_container_status_restarts_total{namespace="kubelab"}[5m])
 
-# CPU throttle rate — invisible in Grafana by default
-rate(container_cpu_cfs_throttled_seconds_total{namespace="kubelab"}[5m])
+# Share of CPU periods throttled
+rate(container_cpu_cfs_throttled_periods_total{namespace="kubelab"}[5m])
+  / rate(container_cpu_cfs_periods_total{namespace="kubelab"}[5m])
 
 # Memory usage as % of limit
 container_memory_usage_bytes{namespace="kubelab"}

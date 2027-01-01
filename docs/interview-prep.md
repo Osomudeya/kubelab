@@ -7,15 +7,17 @@ Questions this lab prepares you for. Each answer includes a short version (phone
 ## "What happens when a pod crashes?"
 
 **The short answer:**
-Kubernetes detects desired state (2 replicas) ≠ actual (1). The ReplicaSet controller creates a replacement — not a restart, a new pod with a new name. The Service routes traffic to the surviving replica the entire time.
+It depends on what died. If a **container** crashes, the kubelet restarts it in the same pod: same name, RESTARTS + 1. If the **pod** is gone (deleted, evicted, or lost with its node), the ReplicaSet creates a new pod with a new name. Meanwhile the Service sends traffic only to Ready pods.
 
 **The detailed answer (for a technical interview):**
-When a pod is deleted or crashes, the API server sets `deletionTimestamp` on the pod object in etcd. Two things happen in parallel: the Endpoints controller removes the pod from the Service immediately (before SIGTERM fires), and the ReplicaSet controller notices actual count ≠ desired count and calls POST /pods to create a replacement.
+**Container crash:** the process exits, and the kubelet on that node restarts the container according to `restartPolicy`. The pod object never goes away, so the ReplicaSet does nothing. If it keeps crashing, the kubelet waits longer each time (CrashLoopBackOff).
 
-The scheduler places the new pod on an available node. The kubelet pulls the image (usually cached), starts the container, and runs the readiness probe. Only when the probe passes does the Endpoints controller add the new pod back to the Service. Total time in a healthy cluster: 3–10 seconds.
+**Pod deleted:** the API server sets `deletionTimestamp` on the pod object in etcd. Two things happen in parallel: the Endpoints controller removes the pod from the Service immediately (before SIGTERM fires), and the ReplicaSet controller notices actual count ≠ desired count and calls POST /pods to create a replacement.
+
+The scheduler places the new pod on an available node. The kubelet pulls the image (usually cached), starts the container, and runs the readiness probe. Only when the probe passes does the Endpoints controller add the new pod back to the Service. In KubeLab that takes 10–20 seconds, mostly the readiness probe's initial delay.
 
 **What I can demonstrate:**
-In KubeLab I ran `kubectl get events -n kubelab -w` before deleting a pod and watched the full sequence fire: `Killing → SuccessfulCreate → Scheduled → Pulled → Started`. The replacement pod had a different name (backend-abc123 became backend-xyz789) because pods are immutable — Kubernetes never modifies them, only replaces them.
+In KubeLab I ran `kubectl get events -n kubelab -w` before deleting a pod and watched the full sequence fire: `Killing → SuccessfulCreate → Scheduled → Pulled → Started`. The replacement pod had a different name (backend-abc123 became backend-xyz789) because a ReplicaSet can only create new pods. Then I ran Memory Stress, where the container crashed instead: the pod kept its name and RESTARTS went up by 1.
 
 **The follow-up they'll ask:**
 "What if you only have replicas: 1?" Then there's downtime. With one replica, deleting it leaves the Service with no endpoints until the replacement is Ready. Requests get 503 or connection refused during that gap.
@@ -31,10 +33,10 @@ In KubeLab I ran `kubectl get events -n kubelab -w` before deleting a pod and wa
 Cordon the node so no new pods land there, then evict existing pods with `kubectl drain`. The scheduler places replacements on healthy nodes. Use a PodDisruptionBudget (minAvailable: 1) so the API blocks evictions that would leave zero replicas.
 
 **The detailed answer:**
-`kubectl drain <node>` does two things: (1) cordon,  sets the node unschedulable so no new pods are placed there; (2) eviction loop — for each non-DaemonSet pod, it posts an Eviction object. The API server checks PodDisruptionBudgets; if evicting would violate minAvailable, it returns 429 and the drain blocks. Without a PDB, all pods on that node can be evicted at once. Evicted pods enter Pending; the scheduler places them on remaining nodes. After the drain, run `kubectl uncordon` when the node is ready again.
+`kubectl drain <node>` does two things: (1) cordon,  sets the node unschedulable so no new pods are placed there; (2) eviction loop — for each non-DaemonSet pod, it posts an Eviction object. The API server checks PodDisruptionBudgets; if evicting would violate minAvailable, it returns 429 and the drain blocks. Without a PDB, all pods on that node can be evicted at once. Evicted pods are deleted; their controllers create replacements, which the scheduler places on other nodes. After the drain, run `kubectl uncordon` when the node is ready again.
 
 **What I can demonstrate:**
-In KubeLab I ran the Drain Node simulation. I had `kubectl get events -n kubelab -w` open and saw Evicted events for each pod, then `kubectl get pods -n kubelab -o wide` showed the same pods on different nodes. The drained node showed SchedulingDisabled in `kubectl get nodes`.
+In KubeLab I ran the Drain Node simulation. I had `kubectl get events -n kubelab -w` open and saw Killing for each pod, then SuccessfulCreate and Scheduled for its replacement. `kubectl get pods -n kubelab -o wide` showed new pods on other nodes. The drained node showed SchedulingDisabled in `kubectl get nodes`.
 
 **The follow-up they'll ask:**
 "What if both replicas were on the same node?" Draining that node evicts both. You get a brief period with zero backend pods. Pod anti-affinity prevents that.
@@ -50,10 +52,10 @@ In KubeLab I ran the Drain Node simulation. I had `kubectl get events -n kubelab
 Cordon (node marked unschedulable), then for each non-DaemonSet pod the API receives an Eviction. PDBs can block. Evicted pods reschedule on other nodes.
 
 **The detailed answer:**
-First, cordon: the node's spec.unschedulable is set to true. The scheduler immediately stops placing new pods there. Then kubectl iterates over pods on the node and, for each one that isn't a DaemonSet, submits an Eviction subresource to the API. The API server evaluates PodDisruptionBudgets; if evicting this pod would violate minAvailable (e.g. you'd go from 1 to 0), it returns 429 and the drain blocks until another replica is Running. If allowed, the pod gets a deletionTimestamp, SIGTERM is sent, and after the grace period it's removed. The scheduler places the pod (now Pending) on another node. When all pods are evicted, the node shows SchedulingDisabled. You must run `kubectl uncordon` to make it schedulable again — Kubernetes does not auto-uncordon.
+First, cordon: the node's spec.unschedulable is set to true. The scheduler immediately stops placing new pods there. Then kubectl iterates over pods on the node and, for each one that isn't a DaemonSet, submits an Eviction subresource to the API. The API server evaluates PodDisruptionBudgets; if evicting this pod would violate minAvailable (e.g. you'd go from 1 to 0), it returns 429 and the drain blocks until another replica is Running. If allowed, the pod gets a deletionTimestamp, SIGTERM is sent, and after the grace period it's removed. Its controller creates a replacement, and the scheduler places that on another node. When all pods are evicted, the node shows SchedulingDisabled. You must run `kubectl uncordon` to make it schedulable again — Kubernetes does not auto-uncordon.
 
 **What I can demonstrate:**
-KubeLab's Drain Node simulation. I watched `kubectl get events -n kubelab -w` and saw Evicted for each pod, then `kubectl get pods -n kubelab -o wide` showed pods on the remaining nodes. The drained node stayed cordoned until I ran uncordon.
+KubeLab's Drain Node simulation. I watched `kubectl get events -n kubelab -w` and saw Killing for each pod, then `kubectl get pods -n kubelab -o wide` showed pods on the remaining nodes. The drained node stayed cordoned until I ran uncordon.
 
 **The follow-up they'll ask:**
 "What's the difference between cordon and drain?" — Cordon only marks the node unschedulable; it doesn't evict. Drain = cordon + evict all.
@@ -126,7 +128,7 @@ KubeLab's DB Failure simulation. I scaled Postgres to 0 and back. The PVC stayed
 A PDB declares minimum availability (e.g. minAvailable: 1). The API server blocks voluntary disruptions (evictions, drain) that would violate it. It doesn't protect against node failure or OOM.
 
 **The detailed answer:**
-You create a PDB with a label selector and minAvailable or maxUnavailable. When something tries to evict a pod (drain, cluster autoscaler), the API checks: would this eviction leave fewer than minAvailable? If yes, it returns 429 and the eviction is rejected. The drain blocks until another replica is Running. So PDB prevents you from draining the last replica. It doesn't protect against involuntary disruptions (node failure, OOM on the node) — only voluntary ones.
+You create a PDB with a label selector and minAvailable or maxUnavailable. When something tries to evict a pod (drain, cluster autoscaler), the API checks: would this eviction leave fewer than minAvailable? If yes, it returns 429 and the eviction is rejected. The drain blocks until another replica is Running. So PDB prevents you from draining the last replica. It doesn't protect against involuntary disruptions (node failure, OOM on the node). It also doesn't stop `kubectl delete pod`, because only the Eviction API checks budgets.
 
 **What I can demonstrate:**
 In KubeLab's Drain Node simulation, the guide explains that without a PDB and without pod anti-affinity, both replicas can be on the same node; one drain evicts both. With minAvailable: 1, the second eviction would be blocked.
@@ -142,7 +144,7 @@ In KubeLab's Drain Node simulation, the guide explains that without a PDB and wi
 ## "Explain RBAC."
 
 **The short answer:**
-ServiceAccount → Role (or ClusterRole) → RoleBinding (or ClusterRoleBinding). Roles define verbs on resources in a namespace; bindings link identities to roles. KubeLab's backend uses a Role allowing delete pods, create jobs, patch statefulsets in the kubelab namespace.
+ServiceAccount → Role (or ClusterRole) → RoleBinding (or ClusterRoleBinding). Roles define verbs on resources in a namespace; bindings link identities to roles. KubeLab's backend uses a Role allowing it to delete and evict pods and patch statefulsets in the kubelab namespace, plus a small ClusterRole to read and cordon nodes.
 
 **The detailed answer:**
 You create a ServiceAccount. You create a Role (namespace-scoped) or ClusterRole (cluster-scoped) that lists rules: apiGroups, resources, verbs (get, list, create, delete, etc.). You create a RoleBinding that says "this ServiceAccount has this Role in this namespace." Pods run as a ServiceAccount; when they call the API, the API server checks whether that identity has the right verb on the resource. No binding = 403.
@@ -154,7 +156,7 @@ In KubeLab, the backend pod runs as kubelab-backend-sa. The simulations (kill po
 "Role vs ClusterRole?"  Role is namespace-scoped. ClusterRole can be used in multiple namespaces (via RoleBinding per namespace) or for cluster-scoped resources (nodes, PVs).
 
 **The answer that impresses:**
-"Least privilege: give the app only the verbs it needs. The backend doesn't need get nodes cluster-wide; it needs delete pods and patch statefulsets in one namespace. That's a Role + RoleBinding."
+"Least privilege: give the app only the verbs it needs. KubeLab's backend deletes pods in one namespace, so that's a Role. Nodes are cluster-scoped, so cordoning needs a ClusterRole, and that one grants nothing on pods."
 
 ---
 
@@ -167,7 +169,7 @@ The container exits with a non-zero code repeatedly. Kubernetes restarts it with
 Every time the container exits non-zero, the kubelet restarts it after a delay. The delay doubles each time (capped at 5 minutes) — that's the "BackOff." So CrashLoopBackOff means: it's crashing, we're waiting before the next restart. Common causes: application error (exit 1), OOMKilled (137), image pull or startup failure. Check Last State in describe for the reason and exit code; check logs --previous for the process output.
 
 **What I can demonstrate:**
-In KubeLab, the Memory Stress simulation causes an OOMKill — that's one form of "crash." The pod goes Terminating then a new container starts. If the app kept exceeding memory every time, you'd see CrashLoopBackOff. The fix is either raise the limit or fix the leak.
+In KubeLab, the Memory Stress simulation causes an OOMKill — that's one form of "crash." The container is killed, and the kubelet starts a new one in the same pod. If the app kept exceeding memory every time, you'd see CrashLoopBackOff. The fix is either raise the limit or fix the leak.
 
 **The follow-up they'll ask:**
 "How do you stop the backoff?" — Fix the root cause. You can delete the pod to reset the backoff counter, but it'll crash again unless you fix the image, config, or resources.
@@ -186,7 +188,7 @@ The Service has a label selector. The Endpoints controller maintains a list of p
 Service is a virtual IP and a selector. The Endpoints controller continuously watches pods and updates the Endpoints object with the IPs of pods that match the selector and are Ready (readiness probe passed). So "routing" is: packet hits Service IP → kube-proxy/iptables or CNI chooses an endpoint IP → packet goes to that pod. If a pod fails its readiness probe, the controller removes it from Endpoints before the pod is terminated — so in-flight requests aren't sent to a dying pod.
 
 **What I can demonstrate:**
-In KubeLab, after killing a pod, `kubectl get endpoints -n kubelab backend` — you see the list of pod IPs. When one pod is Terminating, its IP is already gone from endpoints. The Readiness Probe simulation shows a pod that's Running but not in endpoints (failing readiness), so 50% of traffic fails.
+In KubeLab, after killing a pod, `kubectl get endpoints -n kubelab backend` — you see the list of pod IPs. When one pod is Terminating, its IP is already gone from endpoints. The Readiness Probe simulation shows a pod that's Running but not in endpoints (failing readiness). Requests keep succeeding, because they all go to the other replica.
 
 **The follow-up they'll ask:**
 "ClusterIP vs NodePort vs LoadBalancer?" — ClusterIP is internal only. NodePort exposes a port on every node. LoadBalancer is for cloud LBs. All use the same Endpoints list.
@@ -205,7 +207,7 @@ Liveness: is the process alive? Fail → restart. Readiness: is it ready for tra
 Liveness failure = Kubernetes restarts the container. Use it when the process can get into a state where it's running but never recovers (deadlock, hung). Readiness failure = pod is removed from Service endpoints; no restart. Use it when the pod is temporarily unable to serve (starting up, dependency down). A slow-starting app should fail readiness, not liveness — otherwise Kubernetes restarts a healthy container that just needs 30 seconds to open a DB connection.
 
 **What I can demonstrate:**
-KubeLab's Readiness Probe Failure simulation. The pod stays Running (liveness passes) but fails readiness — so it's not in endpoints. Half the requests get 503 because only one replica is receiving traffic.
+KubeLab's Readiness Probe Failure simulation. The pod stays Running (liveness passes) but fails readiness — so it's not in endpoints. Requests keep succeeding, but one replica now carries all of them.
 
 **The follow-up they'll ask:**
 "What if I use the same command for both?" — If that command fails (e.g. dependency down), liveness fails and Kubernetes restarts the pod. That can make an outage worse. Readiness is "don't send traffic"; liveness is "assume the process is dead."

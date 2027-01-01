@@ -115,15 +115,7 @@ echo ""
 
 # Step 2: Apply secrets (must come before any workloads)
 echo "🔑 Step 2/6: Applying secrets..."
-SECRETS_FILE="$K8S_DIR/secrets.yaml"
-if [ ! -f "$SECRETS_FILE" ]; then
-    echo "❌ k8s/secrets.yaml not found."
-    echo "   Copy the template and fill in your values:"
-    echo "   cp k8s/secrets.yaml.example k8s/secrets.yaml"
-    echo "   Then edit k8s/secrets.yaml with your passwords."
-    exit 1
-fi
-kubectl apply -f "$SECRETS_FILE"
+"$SCRIPT_DIR/create-secrets.sh"
 echo "✅ Secrets applied"
 echo ""
 

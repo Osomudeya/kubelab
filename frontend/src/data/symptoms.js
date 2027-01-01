@@ -1,0 +1,10 @@
+/** "I'm debugging…" menu: production symptom → the simulation that reproduces it. */
+export const SYMPTOMS = [
+  { id: 'exit-137', label: 'Pods restarting unexpectedly (exit code 137)', simId: 'memory-stress', context: 'Exit code 137 usually means OOMKilled. This simulation allocates memory until the kernel sends SIGKILL, so you can see what kubectl describe shows afterwards and what to alert on.' },
+  { id: 'high-latency', label: 'High latency but pods look healthy', simId: 'cpu-stress', context: 'CPU throttling slows a pod without crashing or restarting it. kubectl top shows usage sitting at the limit, but not that the process is paused most of the time. This simulation shows how to confirm it.' },
+  { id: 'partial-503', label: 'Running pods, but less capacity than expected', simId: 'fail-readiness', context: 'A pod can be Running and pass liveness while failing readiness, so it gets no traffic. Look for READY 0/1. This simulation shows the kubectl output that gives it away.' },
+  { id: 'db-crashed', label: 'Database pod gone, worried about data loss', simId: 'db-failure', context: 'This simulation stops Postgres and brings it back. The volume claim stays Bound the whole time, because data lives on the volume and not in the pod.' },
+  { id: 'node-maintenance', label: 'Node needs maintenance, worried about downtime', simId: 'drain-node', context: 'A drain is the normal way to empty a node. This simulation shows what happens, what a PodDisruptionBudget prevents, and why two replicas on one node don\'t help.' },
+  { id: 'deploy-crashed', label: 'App down after deploying a new version', simId: 'kill-all-pods', context: 'When a rollout leaves no Ready pods, users see what this simulation shows: an empty endpoint list and failed requests. maxUnavailable: 0 plus a readiness probe is what prevents it during rollouts.' },
+  { id: 'pods-pending', label: 'Pods stuck in Pending after a node failure', simId: 'drain-node', context: 'The scheduler can\'t place them, often because of a volume tied to one node or too little free capacity. kubectl describe pod explains why in its Events section.' },
+];

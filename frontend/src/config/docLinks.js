@@ -10,5 +10,5 @@ const REPO_DOCS_BASE =
 export const docLinks = {
   interviewPrep: `${REPO_DOCS_BASE}/docs/interview-prep.md`,
   simulationsBase: `${REPO_DOCS_BASE}/docs/simulations`,
-  setupCluster: `${REPO_DOCS_BASE}/setup/k8s-cluster-setup.md`,
+  setupCluster: `${REPO_DOCS_BASE}/README.md#quick-start`,
 };
