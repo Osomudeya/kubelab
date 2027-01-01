@@ -39,7 +39,7 @@ echo ""
 # Ensure images exist locally
 for img in "$BACKEND_IMAGE" "$FRONTEND_IMAGE"; do
     if ! docker image inspect "$img" &> /dev/null; then
-        echo "Image $img not found. Build first: ./scripts/build-local-v2.sh $VERSION"
+        echo "Image $img not found. Build it first: docker build -t $img backend   (or frontend)"
         exit 1
     fi
 done

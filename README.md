@@ -131,7 +131,7 @@ Run the `export KUBECONFIG` line from step 4 first if you used the quick start.
 
 ## More guides
 
-[All lessons in one page](docs/failure-scenarios.md) · [Architecture](docs/architecture.md) · [Security decisions](docs/security-decisions.md) · [Build your own images](setup/docker-setup.md) · [Contributing](CONTRIBUTING.md)
+[All lessons in one page](docs/failure-scenarios.md) · [Architecture](docs/architecture.md) · [Security decisions](docs/security-decisions.md) · [What each script does](docs/scripts.md) · [Build your own images](setup/docker-setup.md) · [Contributing](CONTRIBUTING.md)
 
 ## Optional paid guides
 

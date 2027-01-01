@@ -34,7 +34,7 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: veeno/kubelab-frontend:3
+          image: veeno/kubelab-frontend:16
           ports:
             - containerPort: 8080
               name: http
@@ -48,6 +48,12 @@ spec:
               path: /health
               port: 8080
             periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
           resources:
             limits:
               cpu: 100m
@@ -55,4 +61,3 @@ spec:
             requests:
               cpu: 50m
               memory: 64Mi
-
